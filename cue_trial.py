@@ -1,0 +1,747 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["numpy>=2", "scipy>=1.13"]
+# ///
+"""Trial cue-bounded ad removal across a sample of episodes per show.
+
+A do-nothing script: it walks you through each step and automates the dull ones.
+For each show in shows.toml it:
+
+  1. checks the cue clips exist, and tells you how to make them if not;
+  2. picks a sample of episodes spread over the last year and records the pick,
+     so a re-run tests the same episodes;
+  3. downloads them;
+  4. finds each cue in each episode, plans the cuts, and writes the cut file and
+     each cut-out snippet;
+  5. lists each snippet and each join in the cut file to listen to (paths
+     relative to the work directory), and asks for a verdict.
+
+Every step's result is saved under the work directory, so Ctrl-C is safe and a
+re-run carries on where it stopped. At the end it writes summary.md.
+
+    uv run cue_trial.py --workdir ~/cue-trial            # everything still to do
+    uv run cue_trial.py --workdir ~/cue-trial --show bb  # one show
+    uv run cue_trial.py --workdir ~/cue-trial --rerun    # match again (new clip,
+                                                         # thresh or limit); a verdict is
+                                                         # kept if the cuts didn't change
+
+Cue kinds, all optional except that begin and end go together:
+
+  head   pre-roll: cut from the start of the file to the end of the first head cue
+  begin  mid-roll: cut from the start of a begin cue to the end of the next end cue
+  end
+  tail   post-roll: cut from the start of a tail cue to the end of the file
+
+Anything that does not fit (a begin with no end, a break longer than max_break, a
+tail before the last break) is left in and noted: a missed ad beats cut content.
+
+Matching is normalised cross-correlation (cosine similarity, 1.0 = the identical
+waveform) on 8 kHz mono, so a quiet cue under a loud show still scores near 1.0
+and loud speech does not. A cue scores thresh or more to count on its own.
+
+The host often talks over the show-side edge of a bumper (the start of a begin
+cue, the end of an end cue), which drags the whole clip's score down. So the
+show-distant quarter of each begin and end clip is matched too, and a quarter
+scoring rescue_thresh or more completes a break whose other cue is strong. Such a
+cut starts (or ends) at the clean quarter, so voiced-over words stay in.
+Needs ffmpeg on PATH.
+"""
+import argparse
+import dataclasses
+import datetime
+import email.utils
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import tomllib
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import scipy.signal as signal
+
+RESULT_FORMAT = 4
+RATE = 8000
+DEFAULT_THRESH = 0.8
+DEFAULT_RESCUE_THRESH = 0.8
+DEFAULT_EPISODES = 5
+DEFAULT_WINDOW_DAYS = 365
+USER_AGENT = "cue-trial/0.4"
+CUE_KINDS = ("head", "begin", "end", "tail")
+LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "tail": "max_tail"}
+SHOW_KEYS = {"feed", "thresh", "rescue_thresh", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
+VERDICTS = {
+    "g": "good",
+    "m": "missed an ad",
+    "o": "cut content",
+    "b": "missed and cut content",
+    "x": "unsure",
+}
+
+SHOWS_TOML_EXAMPLE = """\
+# One table per show. Paths are relative to this file. Each cue is optional, but
+# begin and end go together, and each cue needs its limit (seconds, with slack).
+[money-stuff]
+feed = "https://example.com/feed.rss"
+head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
+max_head = 180
+begin = "cues/money-stuff-begin.wav"  # mid-roll: begin cue to end cue
+end = "cues/money-stuff-end.wav"
+max_break = 400
+tail = "cues/money-stuff-tail.wav"    # post-roll: this cue to end of file
+max_tail = 240
+# thresh = 0.8                        # minimum similarity for a cue match
+# rescue_thresh = 0.8                 # for the show-distant quarter of a begin/end that completes a break
+# episodes = 5                        # how many to sample
+"""
+
+
+# ---------------------------------------------------------------- data
+
+
+@dataclasses.dataclass(frozen=True)
+class Episode:
+    guid: str
+    title: str
+    published: str  # ISO 8601
+    url: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Show:
+    name: str
+    feed: str
+    cues: dict  # kind -> absolute path, for the kinds configured
+    max_head: int | None
+    max_break: int | None
+    max_tail: int | None
+    thresh: float
+    rescue_thresh: float
+    episodes: int
+
+
+@dataclasses.dataclass(frozen=True)
+class Match:
+    start: float
+    end: float
+    score: float
+
+
+@dataclasses.dataclass(frozen=True)
+class Cut:
+    start: float
+    end: float
+    kind: str  # head, break, tail
+
+    @property
+    def length(self):
+        return self.end - self.start
+
+
+# ---------------------------------------------------------------- pure logic
+
+
+def load_shows(path):
+    """Read shows.toml into {name: Show}; paths resolve against its directory."""
+    base = os.path.dirname(os.path.abspath(path))
+    with open(path, "rb") as f:
+        raw = tomllib.load(f)
+    shows = {}
+    for name, t in raw.items():
+        where = f"{path}: [{name}]"
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
+            raise ValueError(f"{path}: show name {name!r} must be letters, digits, - and _ "
+                             "(it becomes a directory name)")
+        if not isinstance(t, dict):
+            raise ValueError(f"{where} must be a table")
+        unknown = sorted(set(t) - SHOW_KEYS)
+        if unknown:
+            raise ValueError(f"{where} has unknown key(s) {', '.join(map(repr, unknown))}; "
+                             f"allowed: {', '.join(sorted(SHOW_KEYS))}")
+        if "feed" not in t:
+            raise ValueError(f"{where} is missing required key 'feed'")
+        kinds = [k for k in CUE_KINDS if k in t]
+        if not kinds:
+            raise ValueError(f"{where} needs at least one cue: {', '.join(CUE_KINDS)}")
+        if ("begin" in t) != ("end" in t):
+            raise ValueError(f"{where}: 'begin' and 'end' go together")
+        for k in kinds:
+            if LIMIT_FOR[k] not in t:
+                raise ValueError(f"{where}: {k!r} needs {LIMIT_FOR[k]!r}")
+        thresh = float(t.get("thresh", DEFAULT_THRESH))
+        rescue_thresh = float(t.get("rescue_thresh", DEFAULT_RESCUE_THRESH))
+        for key, value in (("thresh", thresh), ("rescue_thresh", rescue_thresh)):
+            if not 0 < value <= 1:
+                raise ValueError(f"{where}: {key} {value} must be above 0 and at most 1")
+        shows[name] = Show(
+            name=name,
+            feed=t["feed"],
+            cues={k: os.path.join(base, t[k]) for k in kinds},
+            max_head=t.get("max_head"),
+            max_break=t.get("max_break"),
+            max_tail=t.get("max_tail"),
+            thresh=thresh,
+            rescue_thresh=rescue_thresh,
+            episodes=int(t.get("episodes", DEFAULT_EPISODES)),
+        )
+    return shows
+
+
+def find_cue(hay, needle, rate, thresh):
+    """Where needle occurs in hay, by normalised cross-correlation.
+
+    Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
+    peak below thresh, which says how much margin the threshold has. Peaks are at
+    least one cue-length apart, so a match's own shoulders don't count as misses.
+    """
+    hay = np.asarray(hay, dtype=np.float64)
+    needle = np.asarray(needle, dtype=np.float64)
+    n = needle.size
+    corr = signal.oaconvolve(hay, needle[::-1], mode="valid")
+    cum = np.concatenate(([0.0], np.cumsum(hay * hay)))
+    window_energy = cum[n:] - cum[:-n]
+    needle_energy = float(np.dot(needle, needle))
+    # Below this the window is near silence, and its score would be noise over noise.
+    silence = needle_energy * 1e-4
+    score = np.zeros_like(corr)
+    ok = window_energy > silence
+    score[ok] = corr[ok] / np.sqrt(needle_energy * window_energy[ok])
+    peaks, _ = signal.find_peaks(score, distance=n)
+    matches = [Match(k / rate, (k + n) / rate, float(score[k])) for k in peaks if score[k] >= thresh]
+    misses = score[peaks][score[peaks] < thresh]
+    return matches, float(misses.max()) if misses.size else 0.0
+
+
+def far_quarter(kind, needle):
+    """The show-distant quarter of a begin or end clip, and its offset in samples.
+
+    The host talks over the show-side edge of a bumper: the start of a begin cue,
+    the end of an end cue. The other edge is the one that stays clean.
+    """
+    q = needle.size // 4
+    if kind == "begin":
+        return needle[needle.size - q:], needle.size - q
+    return needle[:q], 0
+
+
+def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh):
+    """Turn cue matches into cuts.
+
+    matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
+    scoring thresh or more count.
+    partials: {"begin"/"end": [Match]} of the show-distant quarters (far_quarter).
+    One scoring rescue_thresh or more completes a break whose other cue is a
+    strong whole-clip match: within max_break of it, not reaching past the
+    neighbouring strong cue, strongest first. A partial alone never cuts.
+
+    Returns (cuts, notes). Anything ambiguous is left in, with a note saying why.
+    """
+    cuts, notes = [], []
+    strong = {k: [x for x in ms if x.score >= thresh] for k, ms in matches.items()}
+    rescuers = {k: [x for x in ms if x.score >= rescue_thresh] for k, ms in partials.items()}
+
+    heads = strong.get("head", [])
+    if heads:
+        first, *rest = heads
+        if first.end <= max_head:
+            cuts.append(Cut(0.0, first.end, "head"))
+        else:
+            notes.append(f"head at {fmt_ts(first.start)} ignored: past max_head {max_head} s")
+        notes += [f"head at {fmt_ts(h.start)} ignored: only the first head cue counts" for h in rest]
+
+    events = sorted([(x.start, 0, x) for x in strong.get("begin", [])] +
+                    [(x.start, 1, x) for x in strong.get("end", [])], key=lambda e: (e[0], e[1]))
+    events = [(is_end, x) for _, is_end, x in events]
+    pending = None  # index into events of a strong begin awaiting its end
+    lonely = []  # indexes of strong cues that found no partner
+    for i, (is_end, x) in enumerate(events):
+        if not is_end:
+            if pending is not None:
+                lonely.append(pending)
+            pending = i
+            continue
+        if pending is None:
+            lonely.append(i)
+            continue
+        begin = events[pending][1]
+        length = x.end - begin.start
+        if length <= max_break:
+            cuts.append(Cut(begin.start, x.end, "break"))
+        else:
+            notes.append(f"begin at {fmt_ts(begin.start)} to end at {fmt_ts(x.start)} is {length:.0f} s, "
+                         f"longer than max_break {max_break} s; left in")
+        pending = None
+    if pending is not None:
+        lonely.append(pending)
+
+    for i in lonely:
+        is_end, x = events[i]
+        if is_end:
+            lo = max(x.end - max_break, events[i - 1][1].end if i > 0 else 0.0)
+            cands = [b for b in rescuers.get("begin", []) if b.start >= lo and b.end <= x.start]
+            if cands:
+                b = max(cands, key=lambda c: c.score)
+                cuts.append(Cut(b.start, x.end, "break"))
+                notes.append(f"begin rescued at {fmt_ts(b.start)} (last quarter {b.score:.2f}) "
+                             f"for end at {fmt_ts(x.start)}")
+            else:
+                notes.append(f"end at {fmt_ts(x.start)} has no begin; ignored")
+        else:
+            hi = min(x.start + max_break, events[i + 1][1].start if i + 1 < len(events) else duration)
+            cands = [e for e in rescuers.get("end", []) if e.start >= x.end and e.end <= hi]
+            if cands:
+                e = max(cands, key=lambda c: c.score)
+                cuts.append(Cut(x.start, e.end, "break"))
+                notes.append(f"end rescued at {fmt_ts(e.start)} (first quarter {e.score:.2f}) "
+                             f"for begin at {fmt_ts(x.start)}")
+            else:
+                notes.append(f"begin at {fmt_ts(x.start)} has no end; left in")
+
+    last_cut_end = max((c.end for c in cuts), default=0.0)
+    tail_cut = False
+    for t in strong.get("tail", []):
+        if tail_cut:
+            notes.append(f"tail at {fmt_ts(t.start)} ignored: already cutting from an earlier tail")
+        elif t.start < last_cut_end:
+            notes.append(f"tail at {fmt_ts(t.start)} ignored: before the last break")
+        elif duration - t.start > max_tail:
+            notes.append(f"tail at {fmt_ts(t.start)} ignored: {duration - t.start:.0f} s from the end, "
+                         f"longer than max_tail {max_tail} s")
+        else:
+            cuts.append(Cut(t.start, duration, "tail"))
+            tail_cut = True
+
+    return sorted(cuts, key=lambda c: c.start), notes
+
+
+def keep_segments(cuts, duration):
+    """The parts of the file that survive the cuts."""
+    keep, at = [], 0.0
+    for c in cuts:
+        if c.start > at:
+            keep.append((at, c.start))
+        at = max(at, c.end)
+    if at < duration:
+        keep.append((at, duration))
+    return keep
+
+
+def cut_points_in_output(cuts):
+    """Where each cut joins in the cut file: its start less everything removed before it."""
+    removed, out = 0.0, []
+    for c in cuts:
+        out.append(c.start - removed)
+        removed += c.length
+    return out
+
+
+def parse_feed(xml_bytes):
+    """Episodes with an audio enclosure, newest first."""
+    root = ET.fromstring(xml_bytes)
+    eps = []
+    for item in root.iter("item"):
+        enc = item.find("enclosure")
+        if enc is None or not enc.get("url"):
+            continue
+        title = (item.findtext("title") or "").strip()
+        guid = (item.findtext("guid") or enc.get("url")).strip()
+        pub = item.findtext("pubDate")
+        published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
+        if published.tzinfo is None:
+            published = published.replace(tzinfo=datetime.timezone.utc)
+        eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=enc.get("url")))
+    if not eps:
+        raise ValueError("feed has no items with an enclosure")
+    eps.sort(key=lambda e: datetime.datetime.fromisoformat(e.published), reverse=True)
+    return eps
+
+
+def pick_spread(episodes, n, window_days):
+    """n episodes evenly spaced from newest to oldest within window_days of the newest.
+
+    Spreading over time is the point: it tests whether one cue clip still matches
+    months later, and catches a show that has re-cut its bumpers.
+    """
+    newest = datetime.datetime.fromisoformat(episodes[0].published)
+    cutoff = newest - datetime.timedelta(days=window_days)
+    pool = [e for e in episodes if datetime.datetime.fromisoformat(e.published) >= cutoff]
+    if len(pool) <= n:
+        return pool
+    if n == 1:
+        return pool[:1]
+    last = len(pool) - 1
+    return [pool[round(i * last / (n - 1))] for i in range(n)]
+
+
+def episode_filename(ep):
+    date = ep.published[:10]
+    slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
+    ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower() or ".mp3"
+    return f"{date}-{slug}{ext}"
+
+
+def fmt_ts(seconds):
+    s = int(round(seconds))
+    h, rem = divmod(s, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
+
+
+# ---------------------------------------------------------------- audio
+
+
+def decode(path):
+    """Mono 8 kHz samples, as raw PCM: no container header to mistake for audio."""
+    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-vn",
+                        "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"],
+                       capture_output=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"ffmpeg could not decode {path}: {p.stderr.decode(errors='replace').strip()}")
+    return np.frombuffer(p.stdout, np.int16).astype(np.float64)
+
+
+def ffmpeg(*args):
+    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise RuntimeError(f"ffmpeg {shlex.join(args)} failed: {p.stderr.strip()}")
+
+
+def write_cut(src, dest, keep):
+    """Stream-copy the keep segments into dest (no re-encode)."""
+    quoted = "'" + os.path.abspath(src).replace("'", "'\\''") + "'"
+    lines = ["ffconcat version 1.0"]
+    for start, end in keep:
+        lines += [f"file {quoted}", f"inpoint {start:.3f}", f"outpoint {end:.3f}"]
+    with tempfile.NamedTemporaryFile("w", suffix=".ffconcat", delete=False) as f:
+        f.write("\n".join(lines) + "\n")
+    try:
+        ffmpeg("-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest)
+    finally:
+        os.remove(f.name)
+
+
+def write_snippet(src, dest, start, end):
+    ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest)
+
+
+# ---------------------------------------------------------------- interaction
+
+
+def say(text=""):
+    print(text, flush=True)
+
+
+def ask(prompt, choices=None):
+    """input() that only accepts one of choices."""
+    while True:
+        a = input(prompt).strip().lower()
+        if choices is None or a in choices:
+            return a
+        say(f"  please answer one of: {', '.join(repr(c) if c else 'Enter' for c in choices)}")
+
+
+def read_json(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def write_json(path, data):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+
+
+# ---------------------------------------------------------------- steps
+
+
+class SkipShow(Exception):
+    pass
+
+
+class Paths:
+    def __init__(self, workdir, show):
+        self.root = os.path.join(workdir, show.name)
+        self.selection = os.path.join(self.root, "selection.json")
+        self.episodes = os.path.join(self.root, "episodes")
+        self.cut = os.path.join(self.root, "cut")
+        self.trash = os.path.join(self.root, "trash")
+        self.results = os.path.join(self.root, "results")
+
+    def stem(self, ep):
+        return os.path.splitext(episode_filename(ep))[0]
+
+    def episode(self, ep):
+        return os.path.join(self.episodes, episode_filename(ep))
+
+    def cut_file(self, ep):
+        return os.path.join(self.cut, episode_filename(ep))
+
+    def trash_dir(self, ep):
+        return os.path.join(self.trash, self.stem(ep))
+
+    def result(self, ep):
+        return os.path.join(self.results, self.stem(ep) + ".json")
+
+
+def current_result(path):
+    """The saved result, or None if there is none or it predates this format."""
+    if not os.path.exists(path):
+        return None
+    r = read_json(path)
+    return r if r.get("format") == RESULT_FORMAT else None
+
+
+def step_cues(show):
+    while True:
+        missing = [p for p in show.cues.values() if not os.path.isfile(p)]
+        if not missing:
+            return
+        say(f"  Cue clip(s) missing: {', '.join(missing)}")
+        say("  To make one: open an episode in Audacity, select just the cue (tight; a")
+        say("  second or two of the distinctive part is plenty, and nothing that varies,")
+        say("  like the host talking over it), then File > Export Audio, WAV, to that path.")
+        say("  Export it unaltered: no normalising or fades.")
+        if ask("  [Enter] when done, [s] to skip this show: ", ("", "s")) == "s":
+            raise SkipShow
+
+
+def step_select(show, paths):
+    if os.path.exists(paths.selection):
+        return [Episode(**e) for e in read_json(paths.selection)]
+    say(f"  Fetching {show.feed}")
+    req = urllib.request.Request(show.feed, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        eps = parse_feed(r.read())
+    picked = pick_spread(eps, show.episodes, DEFAULT_WINDOW_DAYS)
+    write_json(paths.selection, [dataclasses.asdict(e) for e in picked])
+    say(f"  Picked {len(picked)} of {len(eps)} episodes (saved; delete selection.json to re-pick):")
+    for e in picked:
+        say(f"    {e.published[:10]}  {e.title}")
+    return picked
+
+
+def step_download(paths, eps):
+    os.makedirs(paths.episodes, exist_ok=True)
+    for e in eps:
+        dest = paths.episode(e)
+        if os.path.exists(dest):
+            continue
+        say(f"  Downloading {os.path.basename(dest)}")
+        req = urllib.request.Request(e.url, headers={"User-Agent": USER_AGENT})
+        tmp = dest + ".part"
+        with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as f:
+            shutil.copyfileobj(r, f)
+        os.replace(tmp, dest)
+
+
+def step_run(show, paths, eps, rerun):
+    os.makedirs(paths.results, exist_ok=True)
+    os.makedirs(paths.cut, exist_ok=True)
+    needles = None
+    for e in eps:
+        if current_result(paths.result(e)) and not rerun:
+            continue
+        if needles is None:
+            needles = {k: decode(p) for k, p in show.cues.items()}
+            quarters = {k: far_quarter(k, needles[k])[0] for k in ("begin", "end") if k in needles}
+        say(f"  Matching: {os.path.basename(paths.episode(e))}")
+        previous = read_json(paths.result(e)) if os.path.exists(paths.result(e)) else None
+        t0 = time.monotonic()
+        result = {
+            "format": RESULT_FORMAT,
+            "episode": dataclasses.asdict(e),
+            "settings": {"cues": show.cues, "thresh": show.thresh, "rescue_thresh": show.rescue_thresh,
+                         "max_head": show.max_head, "max_break": show.max_break, "max_tail": show.max_tail},
+            "error": None,
+            "verdict": None,
+            "notes": "",
+        }
+        trash = paths.trash_dir(e)
+        shutil.rmtree(trash, ignore_errors=True)
+        if os.path.exists(paths.cut_file(e)):
+            os.remove(paths.cut_file(e))
+        try:
+            hay = decode(paths.episode(e))
+            duration = hay.size / RATE
+            found = {k: find_cue(hay, n, RATE, show.thresh) for k, n in needles.items()}
+            matches = {k: ms for k, (ms, _) in found.items()}
+            partials = {k: find_cue(hay, q, RATE, show.rescue_thresh)[0] for k, q in quarters.items()}
+            cuts, notes = plan_cuts(matches, partials, duration, show.max_head, show.max_break,
+                                    show.max_tail, show.thresh, show.rescue_thresh)
+            result.update(
+                duration=duration,
+                matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in matches.items()},
+                partials={k: [dataclasses.asdict(x) for x in ms] for k, ms in partials.items()},
+                best_miss={k: round(miss, 3) for k, (_, miss) in found.items()},
+                cuts=[dataclasses.asdict(c) for c in cuts],
+                plan_notes=notes,
+            )
+            if cuts:
+                write_cut(paths.episode(e), paths.cut_file(e), keep_segments(cuts, duration))
+                os.makedirs(trash)
+                ext = os.path.splitext(paths.episode(e))[1]
+                for i, c in enumerate(cuts, 1):
+                    write_snippet(paths.episode(e), os.path.join(trash, f"{i:02}-{c.kind}{ext}"),
+                                  c.start, c.end)
+        except RuntimeError as err:
+            result["error"] = str(err)
+        result["elapsed_s"] = round(time.monotonic() - t0, 1)
+        kept = carry_verdict(previous, result)
+        write_json(paths.result(e), result)
+        outcome = (f"failed: {result['error']}" if result["error"]
+                   else f"{len(result['cuts'])} cut(s), {len(result['plan_notes'])} note(s)")
+        say(f"    {outcome} in {result['elapsed_s']:.0f} s" + ("; same cuts, verdict kept" if kept else ""))
+
+
+def carry_verdict(previous, result):
+    """Keep an earlier verdict when re-matching produced exactly the same cuts: what
+    was reviewed is unchanged. Returns whether it was kept."""
+    if (previous and previous.get("verdict") and not result["error"] and not previous.get("error")
+            and previous.get("cuts") == result["cuts"]):
+        result["verdict"], result["notes"] = previous["verdict"], previous.get("notes", "")
+        return True
+    return False
+
+
+def describe(result):
+    if result["error"]:
+        say(f"  failed: {result['error']}")
+        say("  The real pipeline would publish this episode uncut.")
+        return
+    for kind, ms in result["matches"].items():
+        hits = ", ".join(f"{fmt_ts(x['start'])} ({x['score']:.2f})" for x in ms) or "none"
+        say(f"  {kind:5} matches: {hits}; best below threshold {result['best_miss'][kind]:.2f}")
+    for n in result["plan_notes"]:
+        say(f"  note: {n}")
+    say(f"  cuts ({len(result['cuts'])}):" if result["cuts"] else "  no cuts")
+    for c in result["cuts"]:
+        say(f"    {c['kind']:5} {fmt_ts(c['start'])} - {fmt_ts(c['end'])}  ({c['end'] - c['start']:.0f} s)")
+
+
+def step_review(workdir, show, paths, eps):
+    def rel(p):
+        return os.path.relpath(p, workdir)
+
+    for i, e in enumerate(eps, 1):
+        rp = paths.result(e)
+        result = current_result(rp)
+        if result is None or result["verdict"]:
+            continue
+        say()
+        say(f"[{show.name}] {i}/{len(eps)}  {e.published[:10]}  {e.title}")
+        describe(result)
+        if result["error"] is None and result["cuts"]:
+            cuts = [Cut(**c) for c in result["cuts"]]
+            trash = paths.trash_dir(e)
+            say("  Listen to (paths relative to the work directory):")
+            say("    snippets, each should be all ad, cue to cue:")
+            for f in sorted(os.listdir(trash)):
+                say(f"      {rel(os.path.join(trash, f))}")
+            say(f"    joins in {rel(paths.cut_file(e))}, each show -> show, no ad tail or clipped words:")
+            for c, t in zip(cuts, cut_points_in_output(cuts)):
+                say(f"      {fmt_ts(max(t - 8, 0))} - {fmt_ts(t + 8)}  ({c.kind} removed at {fmt_ts(t)})")
+        say(f"  Original, to spot-check for missed ads: {rel(paths.episode(e))}")
+        key = ask("  Verdict: " + ", ".join(f"[{k}] {v}" for k, v in VERDICTS.items()) + ": ", VERDICTS)
+        result["verdict"] = VERDICTS[key]
+        result["notes"] = input("  Notes (optional): ").strip()
+        write_json(rp, result)
+
+
+def summary_row(show, e, r):
+    if r["error"]:
+        return (show.name, e.published[:10], e.title, "", f"failed: {r['error']}", "",
+                r["verdict"] or "(not reviewed)", r["notes"])
+    matches = "; ".join(
+        f"{k} {len(ms)}" + (f" (min {min(x['score'] for x in ms):.2f}" if ms else " (")
+        + f", next {r['best_miss'][k]:.2f})"
+        for k, ms in r["matches"].items())
+    cuts = ", ".join(f"{c['kind']} {fmt_ts(c['start'])}+{c['end'] - c['start']:.0f}s" for c in r["cuts"])
+    return (show.name, e.published[:10], e.title, matches, cuts or "none", " / ".join(r["plan_notes"]),
+            r["verdict"] or "(not reviewed)", r["notes"])
+
+
+def write_summary(workdir, shows):
+    rows = []
+    for show in shows:
+        paths = Paths(workdir, show)
+        if not os.path.exists(paths.selection):
+            continue
+        for e in (Episode(**x) for x in read_json(paths.selection)):
+            r = current_result(paths.result(e))
+            if r:
+                rows.append(summary_row(show, e, r))
+    lines = ["| show | date | episode | matches | cuts | plan notes | verdict | notes |",
+             "|---|---|---|---|---|---|---|---|"]
+    lines += ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
+    lines += ["", "matches: count per cue, the lowest matching score, and the best score below "
+              "the threshold (the margin)."]
+    out = os.path.join(workdir, "summary.md")
+    with open(out, "w") as f:
+        f.write("\n".join(lines) + "\n")
+    say()
+    say("\n".join(lines))
+    say(f"\nWritten to {out}")
+
+
+def preflight(workdir):
+    if not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg is not on PATH: matching and cutting need it.")
+    toml = os.path.join(workdir, "shows.toml")
+    if not os.path.exists(toml):
+        os.makedirs(workdir, exist_ok=True)
+        with open(toml, "w") as f:
+            f.write(SHOWS_TOML_EXAMPLE)
+        sys.exit(f"Wrote an example {toml}: fill in your shows, then run this again.")
+    return toml
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--workdir", default=os.path.expanduser("~/cue-trial"),
+                    help="where shows.toml, audio and results live (default: %(default)s)")
+    ap.add_argument("--show", action="append", help="only this show (repeatable)")
+    ap.add_argument("--rerun", action="store_true",
+                    help="match every episode again, discarding verdicts")
+    args = ap.parse_args()
+
+    workdir = os.path.abspath(args.workdir)
+    try:
+        shows = load_shows(preflight(workdir))
+    except ValueError as e:
+        sys.exit(str(e))
+    unknown = set(args.show or []) - set(shows)
+    if unknown:
+        sys.exit(f"Not in shows.toml: {', '.join(sorted(unknown))}")
+    selected = [s for s in shows.values() if not args.show or s.name in args.show]
+
+    try:
+        for show in selected:
+            say(f"\n== {show.name}")
+            paths = Paths(workdir, show)
+            os.makedirs(paths.root, exist_ok=True)
+            try:
+                step_cues(show)
+                eps = step_select(show, paths)
+                step_download(paths, eps)
+                step_run(show, paths, eps, args.rerun)
+                step_review(workdir, show, paths, eps)
+            except SkipShow:
+                say("  skipped")
+    except (KeyboardInterrupt, EOFError):
+        say("\nStopped. Progress is saved; run again to carry on.")
+    write_summary(workdir, shows.values())
+
+
+if __name__ == "__main__":
+    main()
