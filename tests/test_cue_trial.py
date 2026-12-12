@@ -89,6 +89,31 @@ class FindCueTest(unittest.TestCase):
         self.assertFalse(np.isnan(best_miss))
 
 
+class SimilarityTest(unittest.TestCase):
+    RATE = 1000
+
+    def setUp(self):
+        rng = np.random.default_rng(2)
+        self.cue = 300 * rng.standard_normal(self.RATE)
+        self.hay = 3000 * rng.standard_normal(20 * self.RATE)
+        self.hay[5 * self.RATE:6 * self.RATE] = self.cue
+
+    def test_one_score_per_lag_and_a_cue_scores_one_at_its_position(self):
+        score = c.similarity(self.hay, self.cue)
+        self.assertEqual(score.size, self.hay.size - self.cue.size + 1)
+        self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
+        self.assertEqual(int(np.argmax(score)), 5 * self.RATE)
+        self.assertLess(np.abs(np.delete(score, 5 * self.RATE)).max(), 0.5)
+
+    def test_near_silent_windows_score_zero_not_nan(self):
+        hay = np.zeros(10 * self.RATE)
+        hay[5 * self.RATE:6 * self.RATE] = self.cue
+        score = c.similarity(hay, self.cue)
+        self.assertFalse(np.isnan(score).any())
+        self.assertEqual(score[0], 0.0)
+        self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
+
+
 class FarQuarterTest(unittest.TestCase):
     def test_begin_keeps_its_last_quarter_and_end_its_first(self):
         cue = np.arange(8.0)

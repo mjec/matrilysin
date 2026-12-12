@@ -195,12 +195,11 @@ def load_shows(path):
     return shows
 
 
-def find_cue(hay, needle, rate, thresh):
-    """Where needle occurs in hay, by normalised cross-correlation.
+def similarity(hay, needle):
+    """Normalised cross-correlation of needle against every window of hay.
 
-    Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
-    peak below thresh, which says how much margin the threshold has. Peaks are at
-    least one cue-length apart, so a match's own shoulders don't count as misses.
+    Returns one score per lag: index k is the cosine similarity of the cue starting
+    at sample k (1.0 = the identical waveform). Windows that are near silence score 0.
     """
     hay = np.asarray(hay, dtype=np.float64)
     needle = np.asarray(needle, dtype=np.float64)
@@ -214,6 +213,18 @@ def find_cue(hay, needle, rate, thresh):
     score = np.zeros_like(corr)
     ok = window_energy > silence
     score[ok] = corr[ok] / np.sqrt(needle_energy * window_energy[ok])
+    return score
+
+
+def find_cue(hay, needle, rate, thresh):
+    """Where needle occurs in hay, by normalised cross-correlation.
+
+    Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
+    peak below thresh, which says how much margin the threshold has. Peaks are at
+    least one cue-length apart, so a match's own shoulders don't count as misses.
+    """
+    n = np.asarray(needle).size
+    score = similarity(hay, needle)
     peaks, _ = signal.find_peaks(score, distance=n)
     matches = [Match(k / rate, (k + n) / rate, float(score[k])) for k in peaks if score[k] >= thresh]
     misses = score[peaks][score[peaks] < thresh]
