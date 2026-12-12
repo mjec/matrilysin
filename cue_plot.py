@@ -3,16 +3,18 @@
 # requires-python = ">=3.11"
 # dependencies = ["numpy>=2", "scipy>=1.13"]
 # ///
-"""Plot cue match score against time for one episode, as a self-contained SVG.
+"""Plot cue match score against time for one episode, as self-contained HTML or SVG.
 
 For comparing cue clips by eye: a short clip against a long one, or a clip against
 its own quarters (--quarters adds the first and last quarter of each cue).
 
-    uv run cue_plot.py episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.svg
+    uv run cue_plot.py episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
 
 Each series is the normalised cross-correlation score (see cue_trial.similarity)
 at every lag, reduced to the maximum per bucket (default 1 s) so a narrow peak is
-never lost to downsampling. Open the SVG in any browser. Needs ffmpeg on PATH.
+never lost to downsampling. The HTML (the default) has a checkbox per series to
+show or hide it; -o something.svg writes the bare SVG instead. Open either in any
+browser. Needs ffmpeg on PATH.
 """
 import argparse
 import html
@@ -64,11 +66,15 @@ def ticks(duration):
     return list(range(0, int(duration) + 1, step))
 
 
-def build_svg(series, bucket_s, thresh, width=1600, height=520):
-    """SVG text for the series; x is seconds from the start, y is score 0 to 1."""
+def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):
+    """SVG text for the series; x is seconds from the start, y is score 0 to 1.
+
+    Each series' line and peak labels are one group, id series-<i>, so a page can
+    show or hide it.
+    """
     left, right, top, bottom = 56, 16, 16, 40
     legend_row = 18
-    legend_h = legend_row * len(series) + 8
+    legend_h = legend_row * len(series) + 8 if legend else 0
     total_h = height + legend_h
     pw, ph = width - left - right, height - top - bottom
     duration = max((len(s.ys) for s in series), default=1) * bucket_s
@@ -97,16 +103,75 @@ def build_svg(series, bucket_s, thresh, width=1600, height=520):
     for i, s in enumerate(series):
         colour = PALETTE[i % len(PALETTE)]
         points = " ".join(f"{x(j * bucket_s):.1f},{y(v):.1f}" for j, v in enumerate(s.ys))
+        out.append(f'<g id="series-{i}">')
         out.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.2"/>')
         for seconds, score in s.peaks:
             out.append(f'<text x="{x(seconds):.1f}" y="{y(score) - 4:.1f}" text-anchor="middle" '
                        f'fill="{colour}">{cue_trial.fmt_ts(seconds)} {score:.2f}</text>')
+        out.append("</g>")
+        if not legend:
+            continue
         ly = height + 8 + legend_row * i + 10
         out.append(f'<line x1="{left}" y1="{ly - 4}" x2="{left + 28}" y2="{ly - 4}" stroke="{colour}" '
                    f'stroke-width="3"/>')
         out.append(f'<text x="{left + 36}" y="{ly}">{html.escape(s.label, quote=False)}</text>')
     out.append("</svg>")
     return "\n".join(out) + "\n"
+
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{title}: cue scores</title>
+<style>
+  body {{ font-family: sans-serif; margin: 1em; }}
+  h1 {{ font-size: 1.1em; font-weight: normal; }}
+  #toggles {{ display: flex; flex-wrap: wrap; gap: 0.4em 1.2em; align-items: center; margin-bottom: 0.6em; }}
+  #toggles label {{ display: inline-flex; align-items: center; gap: 0.35em; cursor: pointer; }}
+  .swatch {{ display: inline-block; width: 1.6em; height: 0.3em; }}
+  svg {{ max-width: 100%; height: auto; }}
+</style>
+</head>
+<body>
+<h1>{title}: cue match score over time</h1>
+<div id="toggles">
+<button type="button" data-set="all">all</button>
+<button type="button" data-set="none">none</button>
+{toggles}
+</div>
+{svg}
+<script>
+  const boxes = [...document.querySelectorAll("#toggles input")];
+  const show = (box) => {{
+    document.getElementById(box.dataset.series).style.display = box.checked ? "" : "none";
+  }};
+  boxes.forEach((box) => box.addEventListener("change", () => show(box)));
+  document.querySelectorAll("#toggles button").forEach((button) =>
+    button.addEventListener("click", () => boxes.forEach((box) => {{
+      box.checked = button.dataset.set === "all";
+      show(box);
+    }})));
+</script>
+</body>
+</html>
+"""
+
+
+def build_html(series, bucket_s, thresh, title):
+    """A page with the SVG inline and a checkbox per series to show or hide it."""
+    toggles = "\n".join(
+        f'<label><input type="checkbox" data-series="series-{i}" checked>'
+        f'<span class="swatch" style="background: {PALETTE[i % len(PALETTE)]}"></span>'
+        f"{html.escape(s.label)}</label>"
+        for i, s in enumerate(series))
+    return HTML_TEMPLATE.format(title=html.escape(title), toggles=toggles,
+                                svg=build_svg(series, bucket_s, thresh, legend=False))
+
+
+def output_format(path):
+    """svg for a .svg path, otherwise html."""
+    return "svg" if path.lower().endswith(".svg") else "html"
 
 
 # ---------------------------------------------------------------- audio
@@ -134,12 +199,14 @@ def main():
                     help="threshold line, and the floor for labelled peaks (default: %(default)s)")
     ap.add_argument("--bucket", type=float, default=1.0,
                     help="seconds per plotted point; the max score in each is kept (default: %(default)s)")
-    ap.add_argument("-o", "--output", help="SVG to write (default: <episode stem>-cues.svg here)")
+    ap.add_argument("-o", "--output",
+                    help="file to write: .svg for a bare SVG, otherwise HTML with toggles "
+                         "(default: <episode stem>-cues.html here)")
     args = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not on PATH: decoding needs it.")
-    out = args.output or os.path.splitext(os.path.basename(args.episode))[0] + "-cues.svg"
+    out = args.output or os.path.splitext(os.path.basename(args.episode))[0] + "-cues.html"
     try:
         hay = cue_trial.decode(args.episode)
         series = []
@@ -155,7 +222,10 @@ def main():
     except RuntimeError as err:
         sys.exit(str(err))
     with open(out, "w", encoding="utf-8") as f:
-        f.write(build_svg(series, args.bucket, args.thresh))
+        if output_format(out) == "svg":
+            f.write(build_svg(series, args.bucket, args.thresh))
+        else:
+            f.write(build_html(series, args.bucket, args.thresh, os.path.basename(args.episode)))
     print(f"wrote {out}")
     for s in series:
         print(f"  {s.label}: " + (", ".join(f"{cue_trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))

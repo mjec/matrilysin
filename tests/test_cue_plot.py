@@ -1,4 +1,4 @@
-"""Tests for cue_plot's bucketing, ticks and SVG building.
+"""Tests for cue_plot's bucketing, ticks, SVG and HTML building.
 
 Run from the repository root:
     uv run --with numpy --with scipy python -m unittest discover -s scripts/cue-trial/tests -v
@@ -90,6 +90,44 @@ class BuildSvgTest(unittest.TestCase):
     def test_has_a_dashed_threshold_line(self):
         root = ET.fromstring(self.build())
         self.assertTrue([e for e in root.iter(SVG + "line") if e.get("stroke-dasharray")])
+
+    def test_each_series_line_and_peak_labels_share_a_group(self):
+        root = ET.fromstring(self.build())
+        groups = {g.get("id"): g for g in root.iter(SVG + "g")}
+        self.assertEqual(sorted(groups), ["series-0", "series-1"])
+        g0 = groups["series-0"]
+        self.assertEqual(len(g0.findall(SVG + "polyline")), 1)
+        self.assertIn("0:02 1.00", [x.text for x in g0.iter(SVG + "text")])
+
+
+class BuildHtmlTest(unittest.TestCase):
+    def build(self):
+        series = [p.Series("begin.wav", [0.0, 1.0], [(1.0, 1.0)]),
+                  p.Series("a&b<c>.wav", [0.2, 0.1], [])]
+        return p.build_html(series, bucket_s=1.0, thresh=0.8, title="ep<1>.mp3")
+
+    def test_embeds_the_svg_and_one_checked_toggle_per_series(self):
+        doc = self.build()
+        self.assertTrue(doc.startswith("<!DOCTYPE html>"))
+        self.assertEqual(doc.count("<svg "), 1)
+        self.assertEqual(doc.count('type="checkbox"'), 2)
+        self.assertEqual(doc.count(" checked"), 2)
+        self.assertIn('data-series="series-0"', doc)
+        self.assertIn('data-series="series-1"', doc)
+
+    def test_labels_and_title_are_escaped(self):
+        doc = self.build()
+        self.assertIn("a&amp;b&lt;c&gt;.wav", doc)
+        self.assertIn("ep&lt;1&gt;.mp3", doc)
+        self.assertNotIn("<c>", doc)
+
+
+class OutputFormatTest(unittest.TestCase):
+    def test_svg_by_extension_otherwise_html(self):
+        self.assertEqual(p.output_format("x/plot.svg"), "svg")
+        self.assertEqual(p.output_format("plot.SVG"), "svg")
+        self.assertEqual(p.output_format("plot.html"), "html")
+        self.assertEqual(p.output_format("plot"), "html")
 
 
 if __name__ == "__main__":
