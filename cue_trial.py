@@ -8,10 +8,11 @@
 A do-nothing script: it walks you through each step and automates the dull ones.
 For each show in shows.toml it:
 
-  1. checks the cue clips exist, and tells you how to make them if not;
-  2. picks a sample of episodes spread over the last year and records the pick,
+  1. picks a sample of episodes spread over the last year and records the pick,
      so a re-run tests the same episodes;
-  3. downloads them;
+  2. downloads them;
+  3. checks the cue clips exist, and if not, points you at the downloaded
+     episodes to clip them from;
   4. finds each cue in each episode, plans the cuts, and writes the cut file and
      each cut-out snippet;
   5. lists each snippet and each join in the cut file to listen to (paths
@@ -513,12 +514,13 @@ def current_result(path):
     return r if r.get("format") == RESULT_FORMAT else None
 
 
-def step_cues(show):
+def step_cues(workdir, show, paths):
     while True:
         missing = [p for p in show.cues.values() if not os.path.isfile(p)]
         if not missing:
             return
-        say(f"  Cue clip(s) missing: {', '.join(missing)}")
+        say(f"  Cue clip(s) missing: {', '.join(os.path.relpath(p, workdir) for p in missing)}")
+        say(f"  Episodes to clip from are in {os.path.relpath(paths.episodes, workdir)}/.")
         say("  To make one: open an episode in Audacity, select just the cue (tight; a")
         say("  second or two of the distinctive part is plenty, and nothing that varies,")
         say("  like the host talking over it), then File > Export Audio, WAV, to that path.")
@@ -742,9 +744,9 @@ def main():
             paths = Paths(workdir, show)
             os.makedirs(paths.root, exist_ok=True)
             try:
-                step_cues(show)
                 eps = step_select(show, paths)
                 step_download(paths, eps)
+                step_cues(workdir, show, paths)
                 step_run(show, paths, eps, args.rerun)
                 step_review(workdir, show, paths, eps)
             except SkipShow:
