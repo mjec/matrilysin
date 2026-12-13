@@ -32,7 +32,6 @@ Needs ffmpeg on PATH.
 import argparse
 import dataclasses
 import datetime
-import email.utils
 import json
 import os
 import re
@@ -43,9 +42,7 @@ import sys
 import tempfile
 import time
 import tomllib
-import urllib.parse
 import urllib.request
-import xml.etree.ElementTree as ET
 from collections.abc import Collection, Iterable
 from typing import Any, cast
 
@@ -53,6 +50,7 @@ import numpy as np
 import numpy.typing as npt
 
 from matrilysin import plan
+from matrilysin.feed import Episode, episode_filename, parse_feed
 from matrilysin.match import DEFAULT_THRESH, RATE, Audio, far_quarter, find_cue
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments, plan_cuts
 
@@ -105,14 +103,6 @@ max_tail = 240
 
 # A saved result: see step_run for its keys. It is JSON in and out, so it stays a dict.
 Result = dict[str, Any]
-
-
-@dataclasses.dataclass(frozen=True)
-class Episode:
-    guid: str
-    title: str
-    published: str  # ISO 8601
-    url: str
 
 
 @dataclasses.dataclass(frozen=True)
@@ -199,28 +189,6 @@ def without_excluded(show: Show, eps: Iterable[Episode]) -> list[Episode]:
     return [e for e in eps if not (show.exclude and show.exclude.search(e.title))]
 
 
-def parse_feed(xml_bytes: bytes) -> list[Episode]:
-    """Episodes with an audio enclosure, newest first."""
-    root = ET.fromstring(xml_bytes)
-    eps: list[Episode] = []
-    for item in root.iter("item"):
-        enc = item.find("enclosure")
-        url = enc.get("url") if enc is not None else None
-        if not url:
-            continue
-        title = (item.findtext("title") or "").strip()
-        guid = (item.findtext("guid") or url).strip()
-        pub = item.findtext("pubDate")
-        published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
-        if published.tzinfo is None:
-            published = published.replace(tzinfo=datetime.UTC)
-        eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=url))
-    if not eps:
-        raise ValueError("feed has no items with an enclosure")
-    eps.sort(key=lambda e: datetime.datetime.fromisoformat(e.published), reverse=True)
-    return eps
-
-
 def pick_spread(episodes: list[Episode], n: int, window_days: int) -> list[Episode]:
     """n episodes evenly spaced from newest to oldest within window_days of the newest.
 
@@ -236,13 +204,6 @@ def pick_spread(episodes: list[Episode], n: int, window_days: int) -> list[Episo
         return pool[:1]
     last = len(pool) - 1
     return [pool[round(i * last / (n - 1))] for i in range(n)]
-
-
-def episode_filename(ep: Episode) -> str:
-    date = ep.published[:10]
-    slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
-    ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower() or ".mp3"
-    return f"{date}-{slug}{ext}"
 
 
 # ---------------------------------------------------------------- audio
