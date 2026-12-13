@@ -64,6 +64,7 @@ def find_breaks(hay: Audio, needles: Needles, show: Show, rate: int = RATE) -> B
         show.rescue_thresh,
         show.clear_zone,
         show.min_gap,
+        merge_gap=show.merge_gap,
     )
     return Breaks(
         duration=duration,

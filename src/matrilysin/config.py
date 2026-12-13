@@ -11,6 +11,7 @@ from typing import Any, cast
 
 from matrilysin.feed import Episode
 from matrilysin.match import DEFAULT_THRESH
+from matrilysin.plan import MERGE_GAP
 
 CONFIG_FILE = "config.toml"
 DEFAULT_RESCUE_THRESH = 0.8
@@ -27,6 +28,7 @@ SHARED_KEYS = {
     "rescue_thresh",
     "clear_zone",
     "min_gap",
+    "merge_gap",
     "episodes",
     "keep",
     "start",
@@ -43,6 +45,7 @@ CONFIG_TOML_EXAMPLE = """\
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
 # clear_zone = 30           # seconds after the head and before the tail with no begin/end
 # min_gap = 30              # shortest break, and the space every begin/end bumper needs
+# merge_gap = 5             # matches closer than this are one bumper; under min_gap
 # episodes = 5              # trial: how many to sample
 # keep = 10                 # fetch: serve the newest 10 (default: all)
 # start = 3                 # fetch: how many to cut on the first run (default: keep, or 3)
@@ -83,6 +86,7 @@ class Show:
     exclude: re.Pattern[str] | None = None
     keep: int | None = None  # fetch serves the newest keep episodes; None keeps all
     start: int = DEFAULT_START  # how many episodes fetch cuts on a show's first run
+    merge_gap: float = MERGE_GAP  # matches closer than this are one bumper
 
 
 @dataclasses.dataclass(frozen=True)
@@ -162,6 +166,13 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
     min_gap = float(t.get("min_gap", DEFAULT_MIN_GAP))
     if min_gap <= 0:
         raise ValueError(f"{where}: min_gap {min_gap} must be above 0")
+    merge_gap = float(t.get("merge_gap", MERGE_GAP))
+    if merge_gap < 0:
+        raise ValueError(f"{where}: merge_gap {merge_gap} must be at least 0")
+    # Matches closer than min_gap are dropped as crowded, leaving the audio in;
+    # merged instead, they would make one bumper that can cut.
+    if merge_gap >= min_gap:
+        raise ValueError(f"{where}: merge_gap {merge_gap} must be less than min_gap {min_gap:g}")
     exclude_text = t.get("exclude")
     exclude = None
     if exclude_text is not None:
@@ -178,6 +189,7 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
         "rescue_thresh": rescue_thresh,
         "clear_zone": float(t.get("clear_zone", DEFAULT_CLEAR_ZONE)),
         "min_gap": min_gap,
+        "merge_gap": merge_gap,
         "episodes": int(t.get("episodes", DEFAULT_EPISODES)),
         "exclude": exclude,
         "keep": keep,

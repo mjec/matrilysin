@@ -4,7 +4,9 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import dataclasses
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -61,6 +63,11 @@ class FindBreaksTest(unittest.TestCase):
         self.assertLess(found.best_miss["begin"], 0.8)
         self.assertEqual([(m.start, m.end) for m in found.partials["begin"]], [(41.5, 42)])
         self.assertEqual(found.cuts, [Cut(41.5, 102, "break")])
+
+    def test_the_shows_merge_gap_reaches_the_planner(self) -> None:
+        with mock.patch.object(breaks, "plan_cuts", return_value=([], [])) as planned:
+            breaks.find_breaks(self.hay, self.needles, dataclasses.replace(SHOW, merge_gap=7), RATE)
+        self.assertEqual(planned.call_args.kwargs["merge_gap"], 7)
 
     def test_no_cues_found_cuts_nothing(self) -> None:
         rng = np.random.default_rng(5)

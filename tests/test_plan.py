@@ -36,6 +36,16 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(cuts, [plan.Cut(100, 302, "break"), plan.Cut(1000, 1202, "break")])
         self.assertEqual(notes, [])
 
+    def test_merge_gap_decides_which_matches_are_one_bumper(self) -> None:
+        # Two pieces of one sting, 8 s apart: two crowded bumpers at the default
+        # gap, so both are dropped and nothing is cut; one bumper at 10 s.
+        matches: dict[str, list[Match]] = {"bumper": [m(100, 103), m(111, 114), m(300, 303)]}
+        cuts, notes = plan.plan_cuts(matches, {}, 3000, **self.LIMITS)
+        self.assertEqual(cuts, [])
+        self.assertRegex(notes[0], "less than 30 s from another")
+        cuts, _ = plan.plan_cuts(matches, {}, 3000, **self.LIMITS, merge_gap=10)
+        self.assertEqual(cuts, [plan.Cut(100, 303, "break")])
+
     def test_begin_without_end_is_left_in(self) -> None:
         cuts, notes = self.plan(begin=[m(100, 104)], end=[])
         self.assertEqual(cuts, [])

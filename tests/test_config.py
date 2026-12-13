@@ -9,7 +9,7 @@ import os
 import tempfile
 import unittest
 
-from matrilysin import config, feed, match
+from matrilysin import config, feed, match, plan
 
 UTC = datetime.UTC
 
@@ -166,6 +166,23 @@ class LoadConfigTest(unittest.TestCase):
         loaded = config.load_config(p).shows
         self.assertEqual((loaded["a"].thresh, loaded["a"].min_gap, loaded["a"].max_tail), (0.9, 20, 60))
         self.assertEqual((loaded["b"].thresh, loaded["b"].min_gap), (0.7, 20))
+
+    def test_merge_gap_defaults_to_the_planners_and_can_be_set(self) -> None:
+        _, p = self.write(
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n'
+            '[shows.b]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nmerge_gap = 8\n'
+        )
+        loaded = config.load_config(p).shows
+        self.assertEqual((loaded["a"].merge_gap, loaded["b"].merge_gap), (plan.MERGE_GAP, 8))
+
+    def test_merge_gap_must_be_under_min_gap(self) -> None:
+        # Matches closer than min_gap are dropped as crowded, which leaves the
+        # audio in; merging them instead makes one bumper that can cut.
+        for line, why in (("merge_gap = -1", "at least 0"), ("merge_gap = 30", "less than min_gap 30")):
+            with self.subTest(line):
+                _, p = self.write(f"[defaults]\n{line}\n")
+                with self.assertRaisesRegex(ValueError, rf"\[defaults\]: merge_gap .* must be {why}"):
+                    config.load_config(p)
 
     def test_a_bad_default_names_defaults(self) -> None:
         _, p = self.write('[defaults]\nthresh = 1.5\n[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')

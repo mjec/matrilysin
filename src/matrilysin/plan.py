@@ -16,8 +16,10 @@ of them (after the head, before the tail), or of the file's start and end where
 there is no head or tail cut, are ignored: some shows' intro and outro bumpers
 hold the same sting as their breaks.
 
-Mid-roll matches a few seconds apart are one bumper. One that matched the bumper
-clip can open or close a break. Otherwise it either opens one or closes one: if
+Mid-roll matches within merge_gap seconds (5 by default) of each other are one
+bumper; merge_gap is under min_gap, so this never merges matches that would
+otherwise be dropped as crowded. One that matched the bumper clip can open or
+close a break. Otherwise it either opens one or closes one: if
 it matched both the begin and end clips, the stronger match decides, and a note
 says so. Walking through the bumpers in order, one opens a break and the next
 that can close it does, if the break comes out no longer than max_break. A break
@@ -125,6 +127,7 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
     rescue_thresh: float,
     clear_zone: float,
     min_gap: float,
+    merge_gap: float = MERGE_GAP,
 ) -> tuple[list[Cut], list[str]]:
     """Turn cue matches into cuts.
 
@@ -143,7 +146,8 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
     tail cut or in it (or before the file's end), are ignored: some shows' intro
     and outro bumpers hold the same sting as their breaks.
 
-    The rest are grouped into bumpers (see bumpers()). Bumpers less than min_gap
+    The rest are grouped into bumpers, merge_gap apart at most (see bumpers()),
+    which must be less than min_gap. Bumpers less than min_gap
     seconds from another are dropped. Then, in order: outside a break, a bumper
     that can begin one does; inside, the next bumper that can end it does, if
     the break is no longer than max_break. A begin inside a break replaces the
@@ -204,7 +208,7 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
         if k in rescuers:
             rescuers[k] = [x for x in rescuers[k] if clear(x)]
 
-    found = bumpers(strong, notes)
+    found = bumpers(strong, notes, merge_gap)
     crowded = {
         i
         for i in range(len(found))
