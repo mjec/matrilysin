@@ -1,36 +1,89 @@
-"""Decode and cut audio with ffmpeg, which must be on PATH.
+"""Check, decode and cut audio with ffprobe and ffmpeg, which must be on PATH.
 
-Cuts stream-copy, so the audio kept is never re-encoded.
+Cuts stream-copy, so the audio kept is never re-encoded. A tool killed by a
+signal (the OOM killer, say) raises ChildProcessError, an OSError: this
+machine's problem, not the file's.
 """
 
+import json
 import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 import numpy as np
 import numpy.typing as npt
 
 from matrilysin.match import RATE
 
+# Containers an episode comes in, as ffprobe names them: those of
+# feed.AUDIO_EXTENSIONS. ffprobe names MP4's "mov,mp4,m4a,3gp,3g2,mj2".
+EPISODE_FORMATS = {"mp3", "mov", "mp4", "m4a", "aac", "ogg"}
+PROBE_TIMEOUT_S = 60  # reading the headers of a local file takes well under a second
 
-def ffmpeg(*args: str, context: str) -> bytes:
-    """Run ffmpeg with args and return its stdout. context leads the error
-    message: trial.py keeps only that message, not the traceback."""
-    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args], capture_output=True, check=False)
+
+class NotAudioError(Exception):
+    """A file that isn't an episode's audio: not one of EPISODE_FORMATS, or no
+    audio stream in it, or nothing ffprobe can read."""
+
+
+class TooLongError(Exception):
+    """Audio that runs to decode's max_seconds, and so wasn't decoded whole."""
+
+
+def run(tool: str, flags: Sequence[str], args: Sequence[str], context: str, timeout: float | None) -> bytes:
+    """Run tool with flags and args and return its stdout. context leads the
+    error message, which leaves out the flags: trial.py keeps only that message,
+    not the traceback."""
+    p = subprocess.run([tool, *flags, *args], capture_output=True, check=False, timeout=timeout)
+    if p.returncode < 0:
+        raise ChildProcessError(f"{context}: {tool} {shlex.join(args)} killed by signal {-p.returncode}")
     if p.returncode != 0:
-        raise RuntimeError(f"{context}: ffmpeg {shlex.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+        raise RuntimeError(f"{context}: {tool} {shlex.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
     return p.stdout
 
 
-def decode(path: str) -> npt.NDArray[np.int16]:
+def ffmpeg(*args: str, context: str, timeout: float | None = None) -> bytes:
+    """Run ffmpeg with args and return its stdout."""
+    return run("ffmpeg", ["-nostdin", "-loglevel", "error", "-y"], args, context, timeout)
+
+
+def check_audio(path: str) -> None:
+    """Raise NotAudioError unless ffprobe finds path is one of EPISODE_FORMATS,
+    with an audio stream."""
+    flags = ["-v", "error", "-show_entries", "format=format_name:stream=codec_type", "-of", "json"]
+    try:
+        out = json.loads(run("ffprobe", flags, [path], "check_audio", PROBE_TIMEOUT_S))
+    except RuntimeError as err:
+        raise NotAudioError(str(err)) from err
+    except subprocess.TimeoutExpired as err:
+        raise NotAudioError(f"check_audio: ffprobe took over {PROBE_TIMEOUT_S} s on {path}") from err
+    name: str = out.get("format", {}).get("format_name", "")
+    if not EPISODE_FORMATS & set(name.split(",")):
+        raise NotAudioError(f"check_audio: {path} is {name or 'of no format'}, not an episode's container")
+    if not any(s.get("codec_type") == "audio" for s in out.get("streams", [])):
+        raise NotAudioError(f"check_audio: {path} has no audio stream")
+
+
+def decode(path: str, max_seconds: int | None = None, timeout: float | None = None) -> npt.NDArray[np.int16]:
     """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
     audio. Kept as int16, a quarter of float64's size; similarity() converts a
-    chunk at a time."""
-    return np.frombuffer(
-        ffmpeg("-i", path, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:", context="decode"), np.int16
+    chunk at a time.
+
+    Raises TooLongError if the audio runs to max_seconds, rather than return
+    its start: cuts planned on a truncated decode would cut the rest.
+    """
+    cap = ["-t", str(max_seconds)] if max_seconds is not None else []
+    out = ffmpeg(
+        *("-i", path, *cap, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
+        context="decode",
+        timeout=timeout,
     )
+    samples = np.frombuffer(out, np.int16)
+    if max_seconds is not None and samples.size >= max_seconds * RATE:
+        raise TooLongError(f"decode: {path} runs to the {max_seconds} s cap")
+    return samples
 
 
 def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:

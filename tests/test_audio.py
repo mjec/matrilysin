@@ -1,0 +1,109 @@
+"""Tests for audio.py with subprocess.run patched out: what its calls do with
+ffprobe's and ffmpeg's answers. smoke/test_audio.py runs them for real.
+
+Run from the repository root:
+    uv run python -m unittest discover -s tests -v
+"""
+
+import json
+import subprocess
+import unittest
+from typing import Any
+from unittest import mock
+
+import numpy as np
+
+from matrilysin import audio
+from matrilysin.match import RATE
+
+
+def ran(returncode: int = 0, stdout: bytes = b"", stderr: bytes = b"") -> mock.Mock:
+    return mock.Mock(return_value=subprocess.CompletedProcess([], returncode, stdout, stderr))
+
+
+def probed(format_name: str, *codec_types: str) -> mock.Mock:
+    out = {"streams": [{"codec_type": t} for t in codec_types], "format": {"format_name": format_name}}
+    return ran(stdout=json.dumps(out).encode())
+
+
+class CheckAudioTest(unittest.TestCase):
+    def check(self, run: mock.Mock) -> None:
+        with mock.patch.object(audio.subprocess, "run", run):
+            audio.check_audio("ep.mp3")
+
+    def test_an_episode_container_with_audio_passes(self) -> None:
+        for name in ("mp3", "mov,mp4,m4a,3gp,3g2,mj2", "aac", "ogg"):
+            with self.subTest(name):
+                self.check(probed(name, "audio"))
+        self.check(probed("mov,mp4,m4a,3gp,3g2,mj2", "video", "audio"))  # a video podcast
+
+    def test_other_containers_are_not_audio(self) -> None:
+        # An HLS playlist would have ffmpeg fetch its segments; an image is no episode.
+        for name in ("hls", "png_pipe", "wav", "concat"):
+            with self.subTest(name), self.assertRaisesRegex(audio.NotAudioError, name):
+                self.check(probed(name, "audio"))
+
+    def test_a_container_without_audio_is_not_audio(self) -> None:
+        with self.assertRaisesRegex(audio.NotAudioError, "no audio stream"):
+            self.check(probed("mov,mp4,m4a,3gp,3g2,mj2", "video"))
+
+    def test_what_ffprobe_cannot_read_is_not_audio(self) -> None:
+        with self.assertRaisesRegex(audio.NotAudioError, "Invalid data found"):
+            self.check(ran(1, stderr=b"ep.mp3: Invalid data found when processing input"))
+
+    def test_a_probe_that_hangs_is_not_audio(self) -> None:
+        hung = mock.Mock(side_effect=subprocess.TimeoutExpired(["ffprobe"], 60))
+        with self.assertRaisesRegex(audio.NotAudioError, "60"):
+            self.check(hung)
+
+    def test_a_killed_probe_is_this_machines_problem(self) -> None:
+        # The OOM killer, say: an OSError, so fetch tries again next run.
+        with self.assertRaisesRegex(ChildProcessError, "signal 9"):
+            self.check(ran(-9))
+
+
+class FfmpegTest(unittest.TestCase):
+    def test_a_killed_ffmpeg_is_this_machines_problem(self) -> None:
+        with mock.patch.object(audio.subprocess, "run", ran(-9)), self.assertRaisesRegex(ChildProcessError, "signal 9"):
+            audio.ffmpeg("-i", "ep.mp3", context="decode")
+
+    def test_a_failing_ffmpeg_says_so(self) -> None:
+        with (
+            mock.patch.object(audio.subprocess, "run", ran(1, stderr=b"no such file")),
+            self.assertRaisesRegex(RuntimeError, "^decode: ffmpeg -i ep.mp3 failed: no such file"),
+        ):
+            audio.ffmpeg("-i", "ep.mp3", context="decode")
+
+    def test_passes_its_timeout_on(self) -> None:
+        run = ran()
+        with mock.patch.object(audio.subprocess, "run", run):
+            audio.ffmpeg("-i", "ep.mp3", context="decode", timeout=5)
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
+
+class DecodeTest(unittest.TestCase):
+    def decode(self, seconds: float, **kwargs: Any) -> tuple[np.ndarray[Any, Any], mock.Mock]:
+        run = ran(stdout=np.zeros(round(seconds * RATE), np.int16).tobytes())
+        with mock.patch.object(audio.subprocess, "run", run):
+            return audio.decode("ep.mp3", **kwargs), run
+
+    def test_stops_decoding_at_max_seconds(self) -> None:
+        samples, run = self.decode(10, max_seconds=60)
+        self.assertEqual(samples.size, 10 * RATE)
+        args: list[str] = run.call_args.args[0]
+        self.assertEqual(args[args.index("-t") + 1], "60")
+
+    def test_reaching_max_seconds_is_an_error_not_a_short_episode(self) -> None:
+        # A truncated decode would plan cuts on the first part and end the cut
+        # file there: the rest of the episode, cut.
+        with self.assertRaisesRegex(audio.TooLongError, "60"):
+            self.decode(60, max_seconds=60)
+
+    def test_no_cap_without_max_seconds(self) -> None:
+        samples, run = self.decode(10)
+        self.assertEqual(samples.size, 10 * RATE)
+        self.assertNotIn("-t", run.call_args.args[0])
+
+
+if __name__ == "__main__":
+    unittest.main()
