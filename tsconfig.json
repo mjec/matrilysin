@@ -1,6 +1,5 @@
 {
-  // Types for plain JS: plot.py inlines plot.js into its page as-is, so
-  // there is no build. Types live in JSDoc; tsc only checks.
+  // Types for plain JS live in JSDoc; tsc only checks.
   "compilerOptions": {
     "allowJs": true,
     "checkJs": true,
