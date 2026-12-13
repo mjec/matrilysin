@@ -39,20 +39,19 @@ import os
 import shutil
 import sys
 import time
-import urllib.request
 from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 from matrilysin import plan
 from matrilysin.audio import decode, write_cut, write_snippet
 from matrilysin.breaks import find_breaks, load_needles
-from matrilysin.feed import MAX_FEED_BYTES, Episode, episode_filename, parse_feed
+from matrilysin.feed import Episode, episode_filename, parse_feed
+from matrilysin.net import download, fetch_feed
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments
 from matrilysin.shows import SHOWS_TOML_EXAMPLE, Show, load_shows, without_excluded
 
 RESULT_FORMAT = 7
 DEFAULT_WINDOW_DAYS = 365
-USER_AGENT = "cue-trial/0.4"
 VERDICTS = {
     "g": "good",
     "m": "missed an ad",
@@ -183,10 +182,7 @@ def step_select(show: Show, paths: Paths) -> list[Episode]:
             )
         return kept
     say(f"  Fetching {show.feed}")
-    req = urllib.request.Request(show.feed, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        # One byte over the cap is enough for parse_feed to refuse it.
-        feed_eps = parse_feed(r.read(MAX_FEED_BYTES + 1))
+    feed_eps = parse_feed(fetch_feed(show.feed))
     eps = without_excluded(show, feed_eps)
     if len(eps) < len(feed_eps):
         say(f"  Excluded {len(feed_eps) - len(eps)} of {len(feed_eps)} episodes by title")
@@ -205,11 +201,7 @@ def step_download(paths: Paths, eps: Iterable[Episode]) -> None:
         if os.path.exists(dest):
             continue
         say(f"  Downloading {os.path.basename(dest)}")
-        req = urllib.request.Request(e.url, headers={"User-Agent": USER_AGENT})
-        tmp = dest + ".part"
-        with urllib.request.urlopen(req, timeout=300) as r, open(tmp, "wb") as f:
-            shutil.copyfileobj(r, f)
-        os.replace(tmp, dest)
+        download(e.url, dest)
 
 
 def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> None:

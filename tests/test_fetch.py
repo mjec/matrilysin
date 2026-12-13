@@ -8,9 +8,7 @@ Run from the repository root:
 import contextlib
 import dataclasses
 import datetime
-import http.client
 import io
-import itertools
 import json
 import os
 import re
@@ -23,7 +21,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from matrilysin import audio, breaks, feed, fetch, shows
+from matrilysin import audio, breaks, feed, fetch, net, shows
 from matrilysin.plan import Cut
 
 UTC = datetime.UTC
@@ -219,7 +217,7 @@ class RunShowTest(unittest.TestCase):
 
     def fake_download(self, url: str, dest: str) -> None:
         if url in self.unreachable:
-            raise fetch.DownloadError("connection reset")
+            raise net.DownloadError("connection reset")
         self.downloads.append(url)
         with open(dest, "wb") as f:
             f.write(url.encode())
@@ -378,13 +376,13 @@ class RunShowTest(unittest.TestCase):
             self.assertEqual(tool.call_args.kwargs["formats"], audio.EPISODE_FORMATS)  # type: ignore[attr-defined]
 
     def test_rejects_an_unfetchable_download(self) -> None:
-        fetch.download.side_effect = fetch.UnfetchableError("InvalidURL: nonnumeric port")  # type: ignore[attr-defined]
+        fetch.download.side_effect = net.UnfetchableError("InvalidURL: nonnumeric port")  # type: ignore[attr-defined]
         state = self.run_show()
         self.assertEqual({e["status"] for e in state.values()}, {"rejected"})
         self.assertEqual(state["g3"]["error"], "InvalidURL: nonnumeric port")
 
     def test_rejects_a_download_past_the_size_cap(self) -> None:
-        fetch.download.side_effect = fetch.TooLargeError("over 1073741824 bytes")  # type: ignore[attr-defined]
+        fetch.download.side_effect = net.TooLargeError("over 1073741824 bytes")  # type: ignore[attr-defined]
         state = self.run_show()
         self.assertEqual({e["status"] for e in state.values()}, {"rejected"})
         self.assertEqual(state["g3"]["error"], "over 1073741824 bytes")
@@ -413,85 +411,6 @@ class RunShowTest(unittest.TestCase):
         fetch.fetch_feed.side_effect = OSError("no route to host")  # type: ignore[attr-defined]
         fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
         self.assertEqual(self.served_feed(), before)
-
-
-class FakeResponse:
-    """An HTTP response: chunks of body, then error (if any) instead of the end."""
-
-    def __init__(self, chunks: list[bytes], length: int | None = None, error: Exception | None = None) -> None:
-        self.chunks = iter(chunks)
-        self.length = length
-        self.error = error
-        self.reads = 0
-
-    def __enter__(self) -> "FakeResponse":
-        return self
-
-    def __exit__(self, *_: object) -> None:
-        pass
-
-    def read1(self, _n: int = -1) -> bytes:
-        self.reads += 1
-        chunk = next(self.chunks, b"")
-        if not chunk and self.error:
-            raise self.error
-        return chunk
-
-
-class DownloadTest(unittest.TestCase):
-    def setUp(self) -> None:
-        self.dir = tempfile.mkdtemp()
-        self.dest = os.path.join(self.dir, "ep.mp3")
-
-    def test_an_invalid_url_fails_as_a_download(self) -> None:
-        # http.client.InvalidURL is not an OSError, and stopped every show. It
-        # fails the same way every time, so it's final.
-        with self.assertRaisesRegex(fetch.UnfetchableError, "nonnumeric port"):
-            fetch.download("http://cdn.example:abc/ep.mp3", self.dest)
-        self.assertEqual(os.listdir(self.dir), [])
-
-    def download(self, response: FakeResponse) -> None:
-        with mock.patch.object(fetch.urllib.request, "urlopen", return_value=response):
-            fetch.download("https://cdn.example/ep.mp3", self.dest)
-
-    def test_writes_the_body(self) -> None:
-        self.download(FakeResponse([b"ab", b"cd"], length=4))
-        with open(self.dest, "rb") as f:
-            self.assertEqual(f.read(), b"abcd")
-
-    def test_a_truncated_response_fails_as_a_download_and_leaves_nothing(self) -> None:
-        with self.assertRaises(fetch.DownloadError):
-            self.download(FakeResponse([b"half"], length=8, error=http.client.IncompleteRead(b"half")))
-        self.assertEqual(os.listdir(self.dir), [])
-
-    def test_a_body_shorter_than_declared_fails_for_next_run(self) -> None:
-        # A truncated MP3 still decodes, with warnings: it would be served
-        # cut short.
-        with self.assertRaisesRegex(fetch.DownloadError, "4 of 8 bytes"):
-            self.download(FakeResponse([b"half"], length=8))
-        self.assertEqual(os.listdir(self.dir), [])
-
-    def test_a_declared_length_past_the_cap_is_refused_unread(self) -> None:
-        response = FakeResponse([b"x"], length=fetch.MAX_EPISODE_BYTES + 1)
-        with self.assertRaises(fetch.TooLargeError):
-            self.download(response)
-        self.assertEqual(response.reads, 0)
-        self.assertEqual(os.listdir(self.dir), [])
-
-    def test_a_body_past_the_cap_is_refused(self) -> None:
-        with mock.patch.object(fetch, "MAX_EPISODE_BYTES", 5), self.assertRaises(fetch.TooLargeError):
-            self.download(FakeResponse([b"abc", b"def", b"ghi"]))
-        self.assertEqual(os.listdir(self.dir), [])
-
-    def test_a_download_past_its_deadline_fails_for_next_run(self) -> None:
-        # A server sending a byte now and then never trips the socket timeout.
-        clock = itertools.count(0, fetch.DOWNLOAD_DEADLINE_S / 2)
-        with (
-            mock.patch.object(fetch.time, "monotonic", lambda: next(clock)),
-            self.assertRaisesRegex(fetch.DownloadError, "deadline"),
-        ):
-            self.download(FakeResponse([b"a"] * 10))
-        self.assertEqual(os.listdir(self.dir), [])
 
 
 class MainTest(unittest.TestCase):

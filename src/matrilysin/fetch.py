@@ -52,19 +52,16 @@ import os
 import shutil
 import sys
 import tempfile
-import time
 import traceback
 import urllib.parse
-import urllib.request
 from collections.abc import Mapping, Sequence
-from typing import Any, BinaryIO
+from typing import Any
 from xml.etree import ElementTree
 from xml.parsers import expat
 
 from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.feed import (
-    MAX_FEED_BYTES,
     Episode,
     Served,
     episode_filename,
@@ -73,20 +70,15 @@ from matrilysin.feed import (
     rewrite_feed,
 )
 from matrilysin.match import RATE
+from matrilysin.net import DownloadError, UnfetchableError, download, fetch_feed
 from matrilysin.plan import keep_segments
 from matrilysin.shows import Show, load_shows, without_excluded
 
 STATE_FORMAT = 1
-USER_AGENT = "matrilysin-fetch/0.1"
 MAX_LOG_LINE = 1024  # bytes, with the newline: AGENTS.md's limit
 
-# Six hours is a generous episode. Decoded, that's 8 kHz int16, ~58 MB an hour;
-# downloaded, 6 hours at 320 kbit/s is ~860 MB.
+# Six hours is a generous episode. Decoded, that's 8 kHz int16, ~58 MB an hour.
 MAX_EPISODE_S = 6 * 3600
-MAX_EPISODE_BYTES = 1024**3
-# The socket timeout is per read, so a server trickling bytes never trips it.
-DOWNLOAD_DEADLINE_S = 30 * 60
-DOWNLOAD_CHUNK = 1024 * 1024
 DECODE_TIMEOUT_S = 15 * 60  # a 6-hour MP3 decodes in a couple of minutes
 # A download that trickles to the deadline holds the pass up 30 minutes a run.
 # A week, not a count of runs, so it doesn't depend on the timer; a run whose
@@ -210,70 +202,6 @@ class Paths:
     @property
     def served(self) -> str:
         return os.path.join(self.out, self.show)
-
-
-def fetch_feed(url: str) -> bytes:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        # One byte over the cap is enough for parse_feed to refuse it.
-        return r.read(MAX_FEED_BYTES + 1)
-
-
-class DownloadError(Exception):
-    """A download that failed, to try again next run."""
-
-
-class UnfetchableError(DownloadError):
-    """A download that would fail the same way every time: reject the episode."""
-
-
-class TooLargeError(UnfetchableError):
-    """A download past MAX_EPISODE_BYTES: no episode is that large."""
-
-
-def download(url: str, dest: str) -> None:
-    """Download url to dest, or raise DownloadError and leave nothing.
-
-    A URL urllib can't use (http.client.InvalidURL, or ValueError) raises
-    UnfetchableError, as does a download past MAX_EPISODE_BYTES (TooLargeError).
-    Anything else is DownloadError, to try again: not only OSError, but a
-    cut-off response (http.client.IncompleteRead), or DOWNLOAD_DEADLINE_S passing.
-    """
-    part = dest + ".part"
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
-            copy_capped(r, f)
-    except (OSError, http.client.HTTPException, ValueError, DownloadError) as err:
-        with contextlib.suppress(FileNotFoundError):
-            os.remove(part)
-        if isinstance(err, DownloadError):
-            raise
-        if isinstance(err, (http.client.InvalidURL, ValueError)):
-            raise UnfetchableError(error_text(err)) from err
-        raise DownloadError(error_text(err)) from err
-    os.replace(part, dest)
-
-
-def copy_capped(r: Any, f: BinaryIO) -> None:
-    """Copy response r to f, within MAX_EPISODE_BYTES and DOWNLOAD_DEADLINE_S,
-    and all of it: a truncated MP3 still decodes, so it would be served short.
-    read1, not read: read(n) waits for all n bytes, so a trickle would hold it
-    far past the deadline."""
-    declared: int | None = r.length  # what's left to read, so take it first
-    if declared is not None and declared > MAX_EPISODE_BYTES:
-        raise TooLargeError(f"{declared} bytes declared, over the {MAX_EPISODE_BYTES} allowed")
-    deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
-    size = 0
-    while chunk := r.read1(DOWNLOAD_CHUNK):
-        size += len(chunk)
-        if size > MAX_EPISODE_BYTES:
-            raise TooLargeError(f"over the {MAX_EPISODE_BYTES} bytes allowed")
-        f.write(chunk)
-        if time.monotonic() > deadline:
-            raise DownloadError(f"past the {DOWNLOAD_DEADLINE_S} s deadline, {size} bytes in")
-    if declared is not None and size < declared:
-        raise DownloadError(f"cut off at {size} of {declared} bytes")
 
 
 def write_atomically(path: str, data: bytes) -> None:

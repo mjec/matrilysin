@@ -17,13 +17,15 @@ before changing how cuts are planned, and keep it in step with the code.
 
 ## Layout
 
-The package is `src/matrilysin/`, built with uv_build. The first six modules
+The package is `src/matrilysin/`, built with uv_build. The first seven modules
 are shared by the subcommands; the rest are the command and the subcommands.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
   episode audio, and the peaks that count as matches.
 - `plan.py`: the cut planner, from matches to cuts. Its docstring is the spec.
 - `feed.py`: parsing a podcast feed into episodes.
+- `net.py`: fetching a feed and downloading an episode, as untrusted input:
+  http or https only, redirects included, with a size cap and a deadline.
 - `audio.py`: the ffprobe and ffmpeg calls, to check a file is an episode's
   audio, to decode, and to stream-copy cuts.
 - `breaks.py`: one episode's breaks: decode the cue clips once, then match
