@@ -6,6 +6,8 @@ A podcast that marks its ad breaks with the same short sound every episode can
 have them found by cross-correlation and cut without re-encoding. No speech
 recognition or language model is involved, and ads without cues stay in.
 
+## Existing tooling
+
 So far this is two tools for trying cues against real episodes:
 
 - `cue-trial`: a do-nothing script that samples episodes from each show's
@@ -36,18 +38,24 @@ npm ci
 npm run check   # typecheck, lint, test
 ```
 
-## Open questions
+## AI Usage
 
-- **Language.** Python was the right choice for working out the matcher, and
-  it has numpy. But building and deploying it is clumsier than shipping a
-  single binary. Go would give us easy static binaries from CI. Rust would give
-  us those too, plus WebAssembly, so the browser could run the same matcher and
-  cutter interactively, growing `cue-plot` into a tuning tool. To decide
-  before the fetcher is written, since that's the bulk of the new code.
-- **Title filter.** The fetcher needs a per-feed title regex filter. Still open:
-  whether it supports `include` as well as `exclude`, and whether filtered
-  episodes are dropped from the feed or published uncut.
+Code was produced with significant input from Claude Code Opus 5.5. Commits made
+using Claude have that recoreded in the `co-authored-by` trailer. This
+represents my actual approach to working with Claude: as a pairing partner, with
+coauthorship.
 
-## License
+This project is designed for home use by me with very low stakes, and the coding
+standards represent that.
 
-GPL-3.0-or-later. See [LICENSE](LICENSE).
+## License and copyright
+
+As this code was produced with AI, I **expressly do not warrant** that copyright
+in the code is owned by named contributors to this repository. To the extent
+that copyright is owned by named contributors, those works are licensed under
+GPL v3.0 or later, as described in [LICENSE](LICENSE).
+
+If part or all of this code is intellectual property owned by a person not a
+named contributor to this repository, responsibility for infringement falls to
+the person making a copy of or otherwise using this repository. Do so at your
+own risk.
