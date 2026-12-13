@@ -304,6 +304,44 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(cuts, [])
         self.assertEqual(notes, ["bumper at 16:40 has no partner; left in"])
 
+    def test_a_begin_clip_alongside_a_bumper_clip_only_opens(self):
+        # Galton: the first break opens with a network tag, not the sting
+        cuts, notes = self.plan(begin=[m(160, 162)], bumper=[m(291, 294), m(1757, 1760), m(1964, 1967)])
+        self.assertEqual(cuts, [c.Cut(160, 294, "break"), c.Cut(1757, 1967, "break")])
+        self.assertEqual(notes, [])
+
+    def test_a_begin_next_to_a_bumper_is_one_bumper_starting_at_the_begin(self):
+        cuts, notes = self.plan(begin=[m(1755, 1757)], bumper=[m(1758, 1761), m(1964, 1967)])
+        self.assertEqual(cuts, [c.Cut(1755, 1967, "break")])
+        self.assertEqual(notes, [])
+
+    def test_an_open_break_within_max_tail_of_the_end_runs_to_the_end(self):
+        cuts, notes = self.plan(bumper=[m(1000, 1003), m(1200, 1203), m(2850, 2853)])
+        self.assertEqual(cuts, [c.Cut(1000, 1203, "break"), c.Cut(2850, 3000, "tail")])
+        self.assertEqual(notes, ["bumper at 47:30 has no partner; cut to the end of the file, "
+                                 "150 s, within max_tail 200 s"])
+
+    def test_an_open_begin_within_max_tail_of_the_end_runs_to_the_end(self):
+        cuts, notes = self.plan(begin=[m(2850, 2853)], end=[])
+        self.assertEqual(cuts, [c.Cut(2850, 3000, "tail")])
+        self.assertRegex(notes[0], r"begin at 47:30 has no end; cut to the end of the file")
+
+    def test_an_open_break_further_than_max_tail_from_the_end_is_left_in(self):
+        cuts, notes = self.plan(bumper=[m(2700, 2703)])
+        self.assertEqual(cuts, [])
+        self.assertEqual(notes, ["bumper at 45:00 has no partner; left in"])
+
+    def test_an_open_break_is_not_cut_to_the_end_without_max_tail(self):
+        cuts, notes = c.plan_cuts({"bumper": [m(2850, 2853)]}, {}, 3000, **{**self.LIMITS, "max_tail": None})
+        self.assertEqual(cuts, [])
+        self.assertEqual(notes, ["bumper at 47:30 has no partner; left in"])
+
+    def test_only_the_last_open_break_runs_to_the_end(self):
+        # a begin replaced by a later one never runs to the end
+        cuts, notes = self.plan(begin=[m(2820, 2822), m(2880, 2882)], end=[])
+        self.assertEqual(cuts, [c.Cut(2880, 3000, "tail")])
+        self.assertEqual(notes[0], "begin at 47:00 has no end; left in")
+
     def test_a_begin_end_bumper_matching_both_clips_takes_the_stronger_role(self):
         # Money Stuff's begin and end stings differ but sound alike
         cuts, notes = self.plan(begin=[m(100, 104, 0.95), m(300, 304, 0.82)],
@@ -457,15 +495,16 @@ class LoadShowsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\[bb\].*'bumper' needs 'max_break'"):
             c.load_shows(p)
 
-    def test_bumper_replaces_begin_and_end(self):
-        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nend = "e.wav"\n'
-                          'max_break = 300\n')
-        with self.assertRaisesRegex(ValueError, r"\[bb\].*'bumper' replaces 'begin' and 'end'"):
-            c.load_shows(p)
+    def test_a_bumper_clip_can_have_a_begin_or_end_clip_alongside(self):
+        d, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\n'
+                          'max_tail = 420\n')
+        s = c.load_shows(p)["bb"]
+        self.assertEqual(set(s.cues), {"bumper", "begin"})
+        self.assertEqual(s.max_tail, 420)
 
     def test_begin_and_end_come_together(self):
         _, p = self.write('[bb]\nfeed = "f"\nbegin = "b.wav"\nmax_break = 1\n')
-        with self.assertRaisesRegex(ValueError, r"\[bb\].*'begin' and 'end' go together"):
+        with self.assertRaisesRegex(ValueError, r"\[bb\].*'begin' and 'end' go together, unless there is a 'bumper'"):
             c.load_shows(p)
 
     def test_at_least_one_cue(self):
