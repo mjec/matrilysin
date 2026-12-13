@@ -336,6 +336,12 @@ class RunShowTest(unittest.TestCase):
         for tool in (fetch.decode, fetch.write_cut):
             self.assertEqual(tool.call_args.kwargs["formats"], audio.EPISODE_FORMATS)  # type: ignore[attr-defined]
 
+    def test_rejects_an_unfetchable_download(self) -> None:
+        fetch.download.side_effect = fetch.UnfetchableError("InvalidURL: nonnumeric port")  # type: ignore[attr-defined]
+        state = self.run_show()
+        self.assertEqual({e["status"] for e in state.values()}, {"rejected"})
+        self.assertEqual(state["g3"]["error"], "InvalidURL: nonnumeric port")
+
     def test_rejects_a_download_past_the_size_cap(self) -> None:
         fetch.download.side_effect = fetch.TooLargeError("over 1073741824 bytes")  # type: ignore[attr-defined]
         state = self.run_show()
@@ -397,8 +403,9 @@ class DownloadTest(unittest.TestCase):
         self.dest = os.path.join(self.dir, "ep.mp3")
 
     def test_an_invalid_url_fails_as_a_download(self) -> None:
-        # http.client.InvalidURL is not an OSError, and stopped every show.
-        with self.assertRaisesRegex(fetch.DownloadError, "nonnumeric port"):
+        # http.client.InvalidURL is not an OSError, and stopped every show. It
+        # fails the same way every time, so it's final.
+        with self.assertRaisesRegex(fetch.UnfetchableError, "nonnumeric port"):
             fetch.download("http://cdn.example:abc/ep.mp3", self.dest)
         self.assertEqual(os.listdir(self.dir), [])
 
@@ -453,8 +460,16 @@ class MainTest(unittest.TestCase):
         ran = mock.Mock(side_effect=run_show)
         logged = mock.Mock()
         args = ["--workdir", workdir, "--out", "o", "--base-url", "https://ours.example/"]
-        with mock.patch.multiple(fetch, run_show=ran, log=logged), self.assertRaises(SystemExit) as exit_:
+        stderr = io.StringIO()
+        with (
+            mock.patch.multiple(fetch, run_show=ran, log=logged),
+            contextlib.redirect_stderr(stderr),
+            self.assertRaises(SystemExit) as exit_,
+        ):
             fetch.main(args)
+        # The log line says what; the traceback, on stderr, says where.
+        self.assertIn("Traceback", stderr.getvalue())
+        self.assertIn('raise ValueError("boom")', stderr.getvalue())
         self.assertEqual([c.args[0].name for c in ran.call_args_list], ["a", "b"])
         logged.assert_called_once_with("show_failed", show="a", error="ValueError: boom")
         self.assertEqual(exit_.exception.code, 1)

@@ -4,9 +4,9 @@ One pass, then exit: run it on a timer. For each show in shows.toml it fetches
 the feed, then for each episode it hasn't seen before:
 
   - downloads it, finds its breaks, and writes the cut file under --out;
-  - if it's over 1 GiB, or ffprobe finds it isn't an MP3, MP4, AAC or Ogg file
-    with audio in it, records it as rejected and serves nothing: it could be
-    anything;
+  - if its URL can't be fetched, it's over 1 GiB, or ffprobe finds it isn't an
+    MP3, MP4, AAC or Ogg file with audio in it, records it as rejected and
+    serves nothing: it could be anything;
   - if decoding or cutting fails, or it runs past 6 hours, serves it uncut: a
     missed ad beats a missing episode;
   - if the download fails or takes over 30 minutes, or this machine can't
@@ -52,6 +52,7 @@ import shutil
 import sys
 import tempfile
 import time
+import traceback
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
@@ -201,15 +202,22 @@ class DownloadError(Exception):
     """A download that failed, to try again next run."""
 
 
-class TooLargeError(DownloadError):
-    """A download past MAX_EPISODE_BYTES: no episode, and no point trying again."""
+class UnfetchableError(DownloadError):
+    """A download that would fail the same way every time: reject the episode."""
+
+
+class TooLargeError(UnfetchableError):
+    """A download past MAX_EPISODE_BYTES: no episode is that large."""
 
 
 def download(url: str, dest: str) -> None:
-    """Download url to dest, or raise DownloadError and leave nothing. Not only
-    OSError: a bad URL raises http.client.InvalidURL or ValueError, and a cut-off
-    response http.client.IncompleteRead. Past MAX_EPISODE_BYTES it raises
-    TooLargeError, and past DOWNLOAD_DEADLINE_S, DownloadError."""
+    """Download url to dest, or raise DownloadError and leave nothing.
+
+    A URL urllib can't use (http.client.InvalidURL, or ValueError) raises
+    UnfetchableError, as does a download past MAX_EPISODE_BYTES (TooLargeError).
+    Anything else is DownloadError, to try again: not only OSError, but a
+    cut-off response (http.client.IncompleteRead), or DOWNLOAD_DEADLINE_S passing.
+    """
     part = dest + ".part"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -220,6 +228,8 @@ def download(url: str, dest: str) -> None:
             os.remove(part)
         if isinstance(err, DownloadError):
             raise
+        if isinstance(err, (http.client.InvalidURL, ValueError)):
+            raise UnfetchableError(error_text(err)) from err
         raise DownloadError(error_text(err)) from err
     os.replace(part, dest)
 
@@ -274,8 +284,8 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
     can't probe, decode or write (ffmpeg missing, a full disk, the OOM killer):
     both are for the next run, and leave nothing behind.
 
-    It's rejected, and never served, if it's too large or ffprobe finds it isn't
-    an episode's audio: it could be anything (a web page, say). Past the probe
+    It's rejected, and never served, if it's unfetchable (a bad URL, too large)
+    or ffprobe finds it isn't an episode's audio: it could be anything (a web page, say). Past the probe
     it's audio, so if decoding, matching or cutting fails any other way, it's
     served uncut: a missed ad beats a missing episode.
     """
@@ -286,7 +296,7 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
     try:
         download(ep.url, src)
-    except TooLargeError as err:
+    except UnfetchableError as err:
         return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
     try:
         try:
@@ -497,6 +507,7 @@ def main(argv: Sequence[str] | None = None) -> None:
                 run_show(show, workdir, os.path.abspath(args.out), args.base_url)
             except Exception as err:  # one show's failure must not stop the others
                 log("show_failed", show=show.name, error=error_text(err))
+                traceback.print_exc()  # to stderr: where, which the log line has no room for
                 failed = True
     if failed:
         sys.exit(1)
