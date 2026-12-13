@@ -40,7 +40,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy import signal
 
-from matrilysin import match, trial
+from matrilysin import match, plan, trial
 
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -114,7 +114,7 @@ def build_svg(  # noqa: PLR0913, PLR0917
         out.append(f'<text x="{left - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{v:.1f}</text>')
     for t in ticks(duration):
         out.append(f'<line x1="{x(t):.1f}" y1="{top}" x2="{x(t):.1f}" y2="{top + ph}" stroke="#eee"/>')
-        out.append(f'<text x="{x(t):.1f}" y="{top + ph + 16}" text-anchor="middle">{trial.fmt_ts(t)}</text>')
+        out.append(f'<text x="{x(t):.1f}" y="{top + ph + 16}" text-anchor="middle">{plan.fmt_ts(t)}</text>')
     out.append(f'<rect x="{left}" y="{top}" width="{pw}" height="{ph}" fill="none" stroke="#999"/>')
     out.append(f'<line x1="{left}" y1="{y(thresh):.1f}" x2="{left + pw}" y2="{y(thresh):.1f}" '
                f'stroke="#c00" stroke-dasharray="6 4"/>')
@@ -127,7 +127,7 @@ def build_svg(  # noqa: PLR0913, PLR0917
         out.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.2"/>')
         for seconds, score in s.peaks:
             out.append(f'<text x="{x(seconds):.1f}" y="{y(score) - 4:.1f}" text-anchor="middle" '
-                       f'fill="{colour}">{trial.fmt_ts(seconds)} {score:.2f}</text>')
+                       f'fill="{colour}">{plan.fmt_ts(seconds)} {score:.2f}</text>')
         out.append("</g>")
         if not legend:
             continue
@@ -297,7 +297,7 @@ def main() -> None:
                                duration=hay.size / match.RATE))
     print(f"wrote {out}")
     for s in series:
-        print(f"  {s.label}: " + (", ".join(f"{trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))
+        print(f"  {s.label}: " + (", ".join(f"{plan.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))
 
 
 if __name__ == "__main__":
