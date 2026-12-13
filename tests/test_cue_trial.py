@@ -113,6 +113,36 @@ class SimilarityTest(unittest.TestCase):
         self.assertEqual(score[0], 0.0)
         self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
 
+    def test_chunked_scores_match_unchunked_across_boundaries(self):
+        whole = c.similarity(self.hay, self.cue, chunk=10**9)
+        # chunks of 5.5 s put a boundary inside the cue; 0.3 s is shorter than the cue itself
+        for chunk in (5500, 300):
+            chunked = c.similarity(self.hay, self.cue, chunk=chunk)
+            self.assertEqual(chunked.shape, whole.shape)
+            np.testing.assert_allclose(chunked, whole, atol=1e-5)
+
+    def test_scores_are_float32_and_int16_audio_works(self):
+        score = c.similarity(self.hay.astype(np.int16), self.cue.astype(np.int16))
+        self.assertEqual(score.dtype, np.float32)
+        self.assertGreater(score[5 * self.RATE], 0.999)
+
+    def test_hay_shorter_than_cue_gives_no_scores(self):
+        self.assertEqual(c.similarity(self.cue[:10], self.cue).size, 0)
+
+
+class PoolMaxTest(unittest.TestCase):
+    def test_max_and_its_exact_position_per_block(self):
+        score = np.array([0.1, 0.9, 0.2, 0.3, 0.8, 0.4, 0.5], dtype=np.float32)
+        values, positions = c.pool_max(score, 3)
+        np.testing.assert_allclose(values, [0.9, 0.8, 0.5])
+        self.assertEqual(positions.tolist(), [1, 4, 6])
+
+    def test_exact_multiple_and_empty(self):
+        values, positions = c.pool_max(np.array([0.2, 0.1, 0.3, 0.4], dtype=np.float32), 2)
+        self.assertEqual(positions.tolist(), [0, 3])
+        values, positions = c.pool_max(np.zeros(0, dtype=np.float32), 2)
+        self.assertEqual((values.size, positions.size), (0, 0))
+
 
 class FarQuarterTest(unittest.TestCase):
     def test_begin_keeps_its_last_quarter_and_end_its_first(self):

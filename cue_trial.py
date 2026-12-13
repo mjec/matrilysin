@@ -74,6 +74,8 @@ import scipy.signal as signal
 
 RESULT_FORMAT = 4
 RATE = 8000
+CHUNK_SECONDS = 600  # similarity() works through this much audio at a time
+POOL_SAMPLES = RATE // 100  # find_cue looks for peaks among 10 ms block maxima
 DEFAULT_THRESH = 0.8
 DEFAULT_RESCUE_THRESH = 0.8
 DEFAULT_CLEAR_ZONE = 30
@@ -203,24 +205,35 @@ def load_shows(path):
     return shows
 
 
-def similarity(hay, needle):
+def similarity(hay, needle, chunk=CHUNK_SECONDS * RATE):
     """Normalised cross-correlation of needle against every window of hay.
 
-    Returns one score per lag: index k is the cosine similarity of the cue starting
-    at sample k (1.0 = the identical waveform). Windows that are near silence score 0.
+    Returns one float32 score per lag: index k is the cosine similarity of the cue
+    starting at sample k (1.0 = the identical waveform). Windows that are near
+    silence score 0.
+
+    Works through hay chunk lags at a time, so the float64 working arrays stay the
+    size of one chunk however long the episode: a 4.6-hour episode scored in one
+    go needed over 5 GB.
     """
-    hay = np.asarray(hay, dtype=np.float64)
     needle = np.asarray(needle, dtype=np.float64)
     n = needle.size
-    corr = signal.oaconvolve(hay, needle[::-1], mode="valid")
-    cum = np.concatenate(([0.0], np.cumsum(hay * hay)))
-    window_energy = cum[n:] - cum[:-n]
+    lags = hay.size - n + 1
+    score = np.zeros(max(lags, 0), dtype=np.float32)
     needle_energy = float(np.dot(needle, needle))
     # Below this the window is near silence, and its score would be noise over noise.
     silence = needle_energy * 1e-4
-    score = np.zeros_like(corr)
-    ok = window_energy > silence
-    score[ok] = corr[ok] / np.sqrt(needle_energy * window_energy[ok])
+    reversed_needle = needle[::-1]
+    for start in range(0, max(lags, 0), chunk):
+        stop = min(start + chunk, lags)
+        seg = np.asarray(hay[start:stop + n - 1], dtype=np.float64)
+        corr = signal.oaconvolve(seg, reversed_needle, mode="valid")
+        cum = np.concatenate(([0.0], np.cumsum(seg * seg)))
+        window_energy = cum[n:] - cum[:-n]
+        ok = window_energy > silence
+        part = np.zeros(stop - start)
+        part[ok] = corr[ok] / np.sqrt(needle_energy * window_energy[ok])
+        score[start:stop] = part
     return score
 
 
@@ -232,11 +245,30 @@ def find_cue(hay, needle, rate, thresh):
     least one cue-length apart, so a match's own shoulders don't count as misses.
     """
     n = np.asarray(needle).size
-    score = similarity(hay, needle)
-    peaks, _ = signal.find_peaks(score, distance=n)
-    matches = [Match(k / rate, (k + n) / rate, float(score[k])) for k in peaks if score[k] >= thresh]
-    misses = score[peaks][score[peaks] < thresh]
+    # Peak-finding on every lag of a long episode needs gigabytes (find_peaks copies
+    # to float64, and noise has a local maximum every few samples), so look for
+    # peaks among block maxima instead; each keeps its exact lag.
+    values, positions = pool_max(similarity(hay, needle), POOL_SAMPLES)
+    peaks, _ = signal.find_peaks(values, distance=max(1, n // POOL_SAMPLES))
+    matches = [Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k]))
+               for k in peaks if values[k] >= thresh]
+    misses = values[peaks][values[peaks] < thresh]
     return matches, float(misses.max()) if misses.size else 0.0
+
+
+def pool_max(score, size):
+    """(values, positions): the maximum of each run of size scores, and its index
+    in score. The last run may be short."""
+    full = score.size // size * size
+    blocks = score[:full].reshape(-1, size)
+    best = blocks.argmax(axis=1)
+    values = blocks[np.arange(best.size), best]
+    positions = best + np.arange(best.size) * size
+    if full < score.size:
+        j = int(score[full:].argmax())
+        values = np.append(values, score[full + j])
+        positions = np.append(positions, full + j)
+    return values, positions
 
 
 def far_quarter(kind, needle):
@@ -436,13 +468,15 @@ def fmt_ts(seconds):
 
 
 def decode(path):
-    """Mono 8 kHz samples, as raw PCM: no container header to mistake for audio."""
+    """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
+    audio. Kept as int16, a quarter of float64's size; similarity() converts a
+    chunk at a time."""
     p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-vn",
                         "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"],
                        capture_output=True)
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg could not decode {path}: {p.stderr.decode(errors='replace').strip()}")
-    return np.frombuffer(p.stdout, np.int16).astype(np.float64)
+    return np.frombuffer(p.stdout, np.int16)
 
 
 def ffmpeg(*args):
