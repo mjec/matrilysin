@@ -4,8 +4,9 @@ One pass, then exit: run it on a timer. For each show in shows.toml it fetches
 the feed, then for each episode it hasn't seen before:
 
   - downloads it, finds its breaks, and writes the cut file under --out;
-  - if decoding or cutting fails, serves it uncut: a missed ad beats a missing
-    episode;
+  - if cutting fails, serves it uncut: a missed ad beats a missing episode;
+  - if it doesn't decode, records it as rejected and serves nothing: it isn't
+    audio, and could be anything;
   - if the download fails, leaves it for the next run.
 
 On a show's first run it cuts only the newest `start` episodes and records the
@@ -66,10 +67,10 @@ from matrilysin.shows import Show, load_shows, without_excluded
 STATE_FORMAT = 1
 USER_AGENT = "matrilysin-fetch/0.1"
 
-# One state.json entry, by guid: status is served, skipped, excluded or pruned.
-# A served entry also has file, length, duration, cuts, error, and item: its
-# upstream XML, to serve once upstream stops listing it. JSON in and out, so it
-# stays a dict.
+# One state.json entry, by guid: status is served, rejected, skipped, excluded
+# or pruned. A served entry also has file, length, duration, cuts, error, and
+# item: its upstream XML, to serve once upstream stops listing it. A rejected
+# one has error. JSON in and out, so it stays a dict.
 Entry = dict[str, Any]
 State = dict[str, Entry]
 
@@ -194,17 +195,23 @@ def save_state(path: str, state: State) -> None:
 
 def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entry:
     """Download ep and serve it, cut if it can be. Raises OSError if the
-    download fails; anything after that serves the episode uncut."""
+    download fails. If it doesn't decode, it's rejected: it isn't audio, and
+    could be anything (a web page, say). Anything after that serves it uncut."""
     name = served_name(ep)
     src = os.path.join(paths.downloads, name)
     download(ep.url, src)
+    try:
+        samples = decode(src)
+    except RuntimeError as err:
+        os.remove(src)
+        return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
     dest = os.path.join(paths.served, name)
     stem, ext = os.path.splitext(dest)
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
     cuts: list[tuple[float, float]] = []
     error = None
     try:
-        found = find_breaks(decode(src), needles, show)
+        found = find_breaks(samples, needles, show)
         cuts = [(c.start, c.end) for c in found.cuts]
         if cuts:
             keep = keep_segments(found.cuts, found.duration)
@@ -227,6 +234,14 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
         "cuts": cuts,
         "error": error,
     }
+
+
+def log_outcome(show_name: str, guid: str, e: Entry) -> None:
+    """Log what cut_episode did with an episode."""
+    if e["status"] == "rejected":
+        log("rejected", show=show_name, guid=guid, error=e["error"])
+    else:
+        log("served", show=show_name, guid=guid, cuts=len(e["cuts"]), uncut_because=e["error"])
 
 
 def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
@@ -262,8 +277,7 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
                 log("download_failed", show=show.name, guid=ep.guid, error=str(err))
                 continue
             save_state(paths.state, state)
-            e = state[ep.guid]
-            log("served", show=show.name, guid=ep.guid, cuts=len(e["cuts"]), uncut_because=e["error"])
+            log_outcome(show.name, ep.guid, state[ep.guid])
 
     # Keep each served item as upstream lists it now, for when it stops.
     for guid, item in items_by_guid(upstream).items():

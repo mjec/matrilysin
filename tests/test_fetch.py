@@ -191,22 +191,34 @@ class RunShowTest(unittest.TestCase):
         with open(os.path.join(self.out, "bb", state[guid]["file"]), "rb") as f:
             return f.read()
 
-    def test_cuts_serves_uncut_on_failure_and_writes_the_feed(self) -> None:
+    def test_cuts_rejects_what_does_not_decode_and_writes_the_feed(self) -> None:
         state = self.run_show()
 
-        self.assertEqual({g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "served", "g1": "served"})
+        self.assertEqual({g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "rejected", "g1": "served"})
         self.assertEqual(self.read_served(state, "g3"), b"cut [(0.0, 10), (40, 100)] of https://cdn.example/3.mp3")
         self.assertEqual((state["g3"]["duration"], state["g3"]["cuts"]), (70, [[10, 40]]))
-        self.assertEqual(self.read_served(state, "g2"), b"https://cdn.example/2.mp3")
-        self.assertEqual((state["g2"]["duration"], state["g2"]["error"]), (None, "decode: ffmpeg failed"))
+        self.assertEqual(state["g2"]["error"], "decode: ffmpeg failed")
         self.assertEqual(self.read_served(state, "g1"), b"https://cdn.example/1.mp3")
         self.assertEqual((state["g1"]["duration"], state["g1"]["cuts"]), (100, []))
         self.assertEqual(state["g3"]["length"], len(self.read_served(state, "g3")))
         self.assertEqual(
             self.served_feed(),
-            [(g, f"https://ours.example/bb/{state[g]['file']}") for g in ("g3", "g2", "g1")],
+            [(g, f"https://ours.example/bb/{state[g]['file']}") for g in ("g3", "g1")],
+        )
+        # Not audio, so never served: it could be a local file or a web page.
+        self.assertEqual(
+            sorted(os.listdir(os.path.join(self.out, "bb"))),
+            sorted(["feed.xml", *(state[g]["file"] for g in ("g3", "g1"))]),
         )
         self.assertEqual(os.listdir(os.path.join(self.workdir, "fetch", "bb", "downloads")), [])
+
+    def test_serves_uncut_when_cutting_fails(self) -> None:
+        fetch.write_cut.side_effect = RuntimeError("cutting: ffmpeg failed")  # type: ignore[attr-defined]
+        state = self.run_show()
+        self.assertEqual(state["g3"]["status"], "served")
+        self.assertEqual(self.read_served(state, "g3"), b"https://cdn.example/3.mp3")
+        self.assertEqual((state["g3"]["duration"], state["g3"]["error"]), (None, "cutting: ffmpeg failed"))
+        self.assertIn("g3", [g for g, _ in self.served_feed()])
 
     def test_a_second_run_cuts_only_what_is_new(self) -> None:
         self.run_show()
@@ -226,17 +238,17 @@ class RunShowTest(unittest.TestCase):
         state = self.run_show()
         g1_file = os.path.join(self.out, "bb", state["g1"]["file"])
         self.feed_xml = upstream(ep(4), ep(3), ep(2), ep(1))
-        state = self.run_show(show(start=3, keep=3))
+        state = self.run_show(show(start=3, keep=2))  # g2 was rejected, so g4, g3 and g1 are served
         self.assertEqual(state["g1"]["status"], "pruned")
         self.assertFalse(os.path.exists(g1_file))
-        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g2"])
+        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3"])
 
     def test_an_episode_upstream_drops_stays_served(self) -> None:
         self.run_show()
         self.feed_xml = upstream(ep(4), ep(3), ep(2))
         state = self.run_show()
         self.assertEqual(state["g1"]["status"], "served")
-        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g2", "g1"])
+        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g1"])
 
     def test_an_unreachable_feed_changes_nothing(self) -> None:
         self.run_show()

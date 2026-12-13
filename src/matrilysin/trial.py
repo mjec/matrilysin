@@ -292,7 +292,7 @@ def carry_verdict(previous: Result | None, result: Result) -> bool:
 def describe(result: Result) -> None:
     if result["error"]:
         say(f"  failed: {result['error']}")
-        say("  The real pipeline would publish this episode uncut.")
+        say("  The real pipeline would reject this episode if it failed to decode, or else publish it uncut.")
         return
     for kind, ms in result["matches"].items():
         hits = ", ".join(f"{fmt_ts(x['start'])} ({x['score']:.2f})" for x in ms) or "none"
