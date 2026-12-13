@@ -154,7 +154,8 @@ class FarQuarterTest(unittest.TestCase):
 
 
 class PlanCutsTest(unittest.TestCase):
-    LIMITS = dict(max_head=120, max_break=300, max_tail=200, thresh=0.8, rescue_thresh=0.8, clear_zone=30)
+    LIMITS = dict(max_head=120, max_break=300, max_tail=200, thresh=0.8, rescue_thresh=0.8, clear_zone=30,
+                  min_gap=30)
 
     def plan(self, duration=3000, partials=None, **matches):
         return c.plan_cuts(matches, partials or {}, duration, **self.LIMITS)
@@ -204,26 +205,26 @@ class PlanCutsTest(unittest.TestCase):
         cuts, notes = self.plan(duration=1000, begin=[m(900, 904)], end=[m(950, 952)],
                                 tail=[m(850, 853)])
         self.assertEqual(cuts, [c.Cut(850, 1000, "tail")])
-        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head or tail"])
+        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head, tail or file edge"])
 
     def test_begin_and_end_in_the_clear_zone_before_the_tail_are_ignored(self):
         # Behind the Bastards: the tail bumper also holds the break sting
         cuts, notes = self.plan(duration=3478, begin=[m(158, 160), m(3318, 3320), m(3320, 3322)],
                                 end=[m(290, 293), m(3319, 3322)], tail=[m(3320, 3325)])
         self.assertEqual(cuts, [c.Cut(158, 293, "break"), c.Cut(3320, 3478, "tail")])
-        self.assertEqual(notes, ["ignored 3 begin/end match(es) within 30 s of the head or tail"])
+        self.assertEqual(notes, ["ignored 3 begin/end match(es) within 30 s of the head, tail or file edge"])
 
     def test_begin_and_end_in_the_clear_zone_after_the_head_are_ignored(self):
         cuts, notes = self.plan(head=[m(0, 5.5)], begin=[m(3, 5), m(158, 160)], end=[m(30, 33), m(290, 293)])
         self.assertEqual(cuts, [c.Cut(0, 5.5, "head"), c.Cut(158, 293, "break")])
-        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head or tail"])
+        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head, tail or file edge"])
 
     def test_rescue_quarters_in_the_clear_zone_are_ignored_too(self):
         cuts, notes = self.plan(duration=1000, end=[m(700, 702)], begin=[], tail=[m(900, 903)],
                                 partials={"end": [m(880, 881, 1.0)], "begin": [m(500, 501, 1.0)]})
         self.assertEqual(cuts, [c.Cut(500, 702, "break"), c.Cut(900, 1000, "tail")])
 
-    def test_no_clear_zone_without_a_head_or_tail_cut(self):
+    def test_a_head_past_max_head_leaves_only_the_file_edge_clear_zone(self):
         cuts, _ = self.plan(head=[m(500, 503)], begin=[m(510, 512)], end=[m(600, 602)])
         self.assertEqual(cuts, [c.Cut(510, 602, "break")])
 
@@ -273,6 +274,55 @@ class PlanCutsTest(unittest.TestCase):
         cuts, notes = self.plan(begin=[], end=[], partials={"begin": [m(100, 101, 1.0)],
                                                             "end": [m(280, 281, 1.0)]})
         self.assertEqual((cuts, notes), ([], []))
+
+    def test_a_bumper_matching_both_clips_is_one_event_that_toggles_the_break(self):
+        # Behind the Bastards: the same sting opens and closes every break, so each
+        # bumper matches both clips, a few times over, within seconds
+        bumpers = [(153, 158), (290, 291), (1718, 1722), (1919, 1923)]
+        begin, end = [], []
+        for e_at, b_at in bumpers:
+            end.append(m(e_at, e_at + 3.35, 0.99))
+            begin += [m(b_at, b_at + 1.7, 0.99), m(b_at + 3, b_at + 4.7, 0.85)]
+        cuts, notes = self.plan(begin=begin, end=end)
+        # a break starts at its opening bumper's strongest begin and ends at its
+        # closing bumper's strongest end
+        self.assertEqual(cuts, [c.Cut(158, 293.35, "break"), c.Cut(1722, 1922.35, "break")])
+        self.assertEqual(notes, [])
+
+    def test_a_missed_bumper_resyncs_at_max_break(self):
+        bumpers = [150, 1720, 1920]  # the bumper closing the first break was missed
+        cuts, notes = self.plan(begin=[m(t, t + 2) for t in bumpers], end=[m(t, t + 2) for t in bumpers])
+        self.assertEqual(cuts, [c.Cut(1720, 1922, "break")])
+        self.assertRegex(notes[0], r"begin at 2:30 to end at 28:40 .*longer than max_break 300 s; left in")
+
+    def test_events_within_min_gap_of_each_other_are_all_dropped(self):
+        # two stings 15 s apart: neither is a believable break edge
+        cuts, notes = self.plan(begin=[m(100, 102), m(115, 117)], end=[m(300, 302)])
+        self.assertEqual(cuts, [])
+        self.assertEqual(notes[0], "dropped 2 begin/end event(s) less than 30 s from another")
+        self.assertRegex(notes[1], r"end at 5:00 has no begin")
+
+    def test_matches_a_few_seconds_apart_are_one_event(self):
+        cuts, notes = self.plan(begin=[m(100, 102, 0.85), m(106, 108, 0.95)], end=[m(300, 302)])
+        self.assertEqual(cuts, [c.Cut(106, 302, "break")])
+        self.assertEqual(notes, [])
+
+    def test_a_rescue_cannot_make_a_break_shorter_than_min_gap(self):
+        cuts, notes = self.plan(end=[m(1089, 1091)], begin=[], partials={"begin": [m(1070, 1071, 1.0)]})
+        self.assertEqual(cuts, [])
+        self.assertRegex(notes[0], r"end at 18:09 has no begin")
+
+    def test_without_a_head_the_clear_zone_runs_from_the_start_of_the_file(self):
+        # Galton: no head matched, and the intro sting matched begin and end
+        cuts, notes = self.plan(begin=[m(3, 4.7), m(9, 10.7), m(14, 15.7), m(157, 158.7)],
+                                end=[m(9, 12.35), m(291, 294.35)])
+        self.assertEqual(cuts, [c.Cut(157, 294.35, "break")])
+        self.assertEqual(notes, ["ignored 4 begin/end match(es) within 30 s of the head, tail or file edge"])
+
+    def test_without_a_tail_the_clear_zone_runs_to_the_end_of_the_file(self):
+        cuts, notes = self.plan(duration=1000, begin=[m(500, 502), m(985, 987)], end=[m(700, 702)])
+        self.assertEqual(cuts, [c.Cut(500, 702, "break")])
+        self.assertEqual(notes, ["ignored 1 begin/end match(es) within 30 s of the head, tail or file edge"])
 
     def test_full_matches_below_thresh_are_ignored(self):
         cuts, notes = self.plan(head=[m(60, 63, 0.5)], begin=[m(100, 104, 0.5)], end=[m(280, 282, 0.5)],
@@ -365,6 +415,7 @@ class LoadShowsTest(unittest.TestCase):
         self.assertEqual((s.max_head, s.max_break, s.max_tail), (None, 240, 180))
         self.assertEqual(s.thresh, c.DEFAULT_THRESH)
         self.assertEqual(s.rescue_thresh, c.DEFAULT_RESCUE_THRESH)
+        self.assertEqual(s.min_gap, c.DEFAULT_MIN_GAP)
         self.assertEqual(s.clear_zone, c.DEFAULT_CLEAR_ZONE)
         self.assertEqual(s.episodes, c.DEFAULT_EPISODES)
 
