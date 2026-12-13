@@ -111,6 +111,42 @@ class SelectTest(unittest.TestCase):
         todo, marks = fetch.select(show(), state, [ep(2, "Trailer"), ep(1, "Bonus")])
         self.assertEqual((todo, marks), ([], {}))
 
+    def test_a_failing_download_is_tried_again(self) -> None:
+        state = {"g2": entry(ep(2)), "g1": entry(ep(1), "failing")}
+        todo, marks = fetch.select(show(), state, [ep(3), ep(2), ep(1)])
+        self.assertEqual(([e.guid for e in todo], marks), (["g3", "g1"], {}))
+
+
+class DownloadFailedTest(unittest.TestCase):
+    NOW = datetime.datetime(2026, 12, 13, 12, tzinfo=datetime.UTC)
+
+    def test_a_first_failure_is_failing_since_now(self) -> None:
+        e = fetch.download_failed(None, ep(1), "connection reset", self.NOW)
+        self.assertEqual(
+            e,
+            {
+                "status": "failing",
+                "episode": entry(ep(1))["episode"],
+                "since": self.NOW.isoformat(),
+                "error": "connection reset",
+            },
+        )
+
+    def test_a_later_failure_keeps_the_first_time_and_the_latest_error(self) -> None:
+        first = fetch.download_failed(None, ep(1), "connection reset", self.NOW)
+        later = fetch.download_failed(first, ep(1), "HTTP Error 503", self.NOW + datetime.timedelta(days=6))
+        self.assertEqual(
+            (later["status"], later["since"], later["error"]), ("failing", self.NOW.isoformat(), "HTTP Error 503")
+        )
+
+    def test_failing_past_the_limit_is_rejected(self) -> None:
+        # A download that trickles to the deadline holds every pass up for 30
+        # minutes, so it can't be tried for ever.
+        first = fetch.download_failed(None, ep(1), "connection reset", self.NOW)
+        later = fetch.download_failed(first, ep(1), "HTTP Error 404", self.NOW + fetch.GIVE_UP_AFTER)
+        self.assertEqual(later["status"], "rejected")
+        self.assertEqual(later["error"], "failing since 2026-12-13T12:00:00+00:00, giving up: HTTP Error 404")
+
 
 class PruneTest(unittest.TestCase):
     def test_serves_the_newest_keep_and_prunes_older(self) -> None:
@@ -162,6 +198,7 @@ class RunShowTest(unittest.TestCase):
         self.out = tempfile.mkdtemp()
         self.feed_xml = upstream(ep(3), ep(2), ep(1))
         self.downloads: list[str] = []
+        self.unreachable = {"https://cdn.example/0.mp3"}
         patches = {
             "fetch_feed": mock.Mock(side_effect=self.fake_fetch_feed),
             "download": mock.Mock(side_effect=self.fake_download),
@@ -181,7 +218,7 @@ class RunShowTest(unittest.TestCase):
         return self.feed_xml
 
     def fake_download(self, url: str, dest: str) -> None:
-        if url.endswith("/0.mp3"):
+        if url in self.unreachable:
             raise fetch.DownloadError("connection reset")
         self.downloads.append(url)
         with open(dest, "wb") as f:
@@ -263,11 +300,15 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(self.downloads, ["https://cdn.example/4.mp3"])
         self.assertEqual(state["g4"]["status"], "served")
 
-    def test_a_failed_download_is_left_for_the_next_run(self) -> None:
+    def test_a_failed_download_is_tried_again_next_run(self) -> None:
         self.feed_xml = upstream(ep(1), ep(0))
         state = self.run_show()
-        self.assertNotIn("g0", state)
+        self.assertEqual((state["g0"]["status"], state["g0"]["error"]), ("failing", "connection reset"))
         self.assertEqual([g for g, _ in self.served_feed()], ["g1"])
+        self.unreachable.clear()
+        state = self.run_show()
+        self.assertEqual(state["g0"]["status"], "served")
+        self.assertEqual([g for g, _ in self.served_feed()], ["g1", "g0"])
 
     def test_pruning_deletes_the_file_and_drops_it_from_the_feed(self) -> None:
         state = self.run_show()

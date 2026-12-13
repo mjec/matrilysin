@@ -9,9 +9,10 @@ the feed, then for each episode it hasn't seen before:
     serves nothing: it could be anything;
   - if decoding or cutting fails, or it runs past 6 hours, serves it uncut: a
     missed ad beats a missing episode;
-  - if the download fails or takes over 30 minutes, or this machine can't
-    probe, decode or write (ffmpeg missing, a full disk), leaves it for the
-    next run.
+  - if the download fails or takes over 30 minutes, records it as failing and
+    tries again next run, until it has failed for a week: then it's rejected;
+  - if this machine can't probe, decode or write (ffmpeg missing, a full
+    disk), leaves it for the next run.
 
 A show that fails is logged and skipped, and the pass exits 1 once the other
 shows have run.
@@ -87,11 +88,16 @@ MAX_EPISODE_BYTES = 1024**3
 DOWNLOAD_DEADLINE_S = 30 * 60
 DOWNLOAD_CHUNK = 1024 * 1024
 DECODE_TIMEOUT_S = 15 * 60  # a 6-hour MP3 decodes in a couple of minutes
+# A download that trickles to the deadline holds the pass up 30 minutes a run.
+# A week, not a count of runs, so it doesn't depend on the timer; a run whose
+# feed fetch fails never tries, so the network being down doesn't use it up.
+GIVE_UP_AFTER = datetime.timedelta(days=7)
 
-# One state.json entry, by guid: status is served, rejected, skipped, excluded
-# or pruned. A served entry also has file, length, duration, cuts, error, and
-# item: its upstream XML, to serve once upstream stops listing it. A rejected
-# one has error. JSON in and out, so it stays a dict.
+# One state.json entry, by guid: status is served, rejected, failing, skipped,
+# excluded or pruned. A served entry also has file, length, duration, cuts,
+# error, and item: its upstream XML, to serve once upstream stops listing it. A
+# rejected one has error; a failing one, since (when it first failed) and error.
+# JSON in and out, so it stays a dict.
 Entry = dict[str, Any]
 State = dict[str, Entry]
 
@@ -135,10 +141,25 @@ def select(show: Show, state: Mapping[str, Entry], eps: Sequence[Episode]) -> tu
     unseen = [e for e in eps if e.guid not in state]
     kept = without_excluded(show, unseen)
     marks = {e.guid: "excluded" for e in unseen if e not in kept}
-    if state:
-        return kept, marks
-    marks.update({e.guid: "skipped" for e in kept[show.start :]})
-    return kept[: show.start], marks
+    if not state:
+        marks.update({e.guid: "skipped" for e in kept[show.start :]})
+        kept = kept[: show.start]
+    todo = {e.guid for e in kept} | {g for g, e in state.items() if e["status"] == "failing"}
+    return [e for e in eps if e.guid in todo], marks
+
+
+def download_failed(prev: Entry | None, ep: Episode, error: str, now: datetime.datetime) -> Entry:
+    """The entry for ep after its download failed with error: failing, or
+    rejected once it has been failing for GIVE_UP_AFTER. prev is its entry
+    before this run, if it had one."""
+    since = prev["since"] if prev and prev["status"] == "failing" else now.isoformat()
+    if now - datetime.datetime.fromisoformat(since) >= GIVE_UP_AFTER:
+        return {
+            "status": "rejected",
+            "episode": dataclasses.asdict(ep),
+            "error": f"failing since {since}, giving up: {error}",
+        }
+    return {"status": "failing", "episode": dataclasses.asdict(ep), "since": since, "error": error}
 
 
 def to_prune(show: Show, state: Mapping[str, Entry]) -> list[str]:
@@ -346,9 +367,11 @@ def cut_or_copy(
 
 
 def log_outcome(show_name: str, guid: str, e: Entry) -> None:
-    """Log what cut_episode did with an episode."""
+    """Log what cut_episode or download_failed did with an episode."""
     if e["status"] == "rejected":
         log("rejected", show=show_name, guid=guid, error=e["error"])
+    elif e["status"] == "failing":
+        log("download_failed", show=show_name, guid=guid, since=e["since"], error=e["error"])
     else:
         log("served", show=show_name, guid=guid, cuts=len(e["cuts"]), uncut_because=e["error"])
 
@@ -383,8 +406,8 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
             try:
                 state[ep.guid] = cut_episode(ep, show, needles, paths)
             except DownloadError as err:
-                log("download_failed", show=show.name, guid=ep.guid, error=str(err))
-                continue
+                now = datetime.datetime.now(datetime.UTC)
+                state[ep.guid] = download_failed(state.get(ep.guid), ep, str(err), now)
             save_state(paths.state, state)
             log_outcome(show.name, ep.guid, state[ep.guid])
 
