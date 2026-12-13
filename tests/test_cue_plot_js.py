@@ -15,7 +15,7 @@ JS_TESTS = os.path.join(os.path.dirname(__file__), "cue_plot.test.js")
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
 class CuePlotJsTest(unittest.TestCase):
-    def test_js_unit_tests_pass(self):
+    def test_js_unit_tests_pass(self) -> None:
         p = subprocess.run(["node", "--test", JS_TESTS], capture_output=True, text=True, timeout=120, check=False)
         self.assertEqual(p.returncode, 0, p.stdout + p.stderr)
 

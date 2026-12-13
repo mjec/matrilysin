@@ -32,9 +32,12 @@ import json
 import os
 import shutil
 import sys
+from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
+import numpy.typing as npt
 from scipy import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -46,43 +49,46 @@ MAX_TICKS = 24
 # Label at most one peak per series in this many seconds: a rhythmic bumper also
 # scores well a beat either side of its real position, which would bury the label.
 LABEL_SPACING_S = 10
+# Scores of any float type: cue_trial's float32, or a test's float64.
+Floats = npt.NDArray[np.floating[Any]]
 PAGE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cue_plot.js")
 
 
 @dataclass(frozen=True)
 class Series:
     label: str
-    ys: list  # score per bucket
-    peaks: list  # [(seconds, score)] of peaks at or above the threshold
+    ys: list[float]  # score per bucket
+    peaks: list[tuple[float, float]]  # [(seconds, score)] of peaks at or above the threshold
     spacing_s: float = LABEL_SPACING_S  # the page keeps one peak per this many seconds
 
 
 # ---------------------------------------------------------------- pure logic
 
 
-def bucket_max(score, size):
+def bucket_max(score: Floats, size: int) -> Floats:
     """The maximum of each run of size samples; the last run may be short."""
-    score = np.asarray(score)
     if score.size == 0:
         return score
     return np.maximum.reduceat(score, np.arange(0, score.size, size))
 
 
-def peaks_above(score, rate, thresh, distance):
+def peaks_above(score: Floats, rate: int, thresh: float, distance: int) -> list[tuple[float, float]]:
     """[(seconds, score)] of local maxima scoring thresh or more, at least distance
     samples apart (a cue's length, so its own shoulders are not separate peaks)."""
     idx, _ = signal.find_peaks(score, distance=distance)
     return [(float(k) / rate, float(score[k])) for k in idx if score[k] >= thresh]
 
 
-def ticks(duration):
+def ticks(duration: float) -> list[int]:
     """Tick times in seconds from 0: the smallest round step giving few enough ticks
     (every 5 minutes for a typical episode)."""
     step = next((s for s in TICK_STEPS if duration / s <= MAX_TICKS), TICK_STEPS[-1])
     return list(range(0, int(duration) + 1, step))
 
 
-def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):  # noqa: PLR0913, PLR0917
+def build_svg(  # noqa: PLR0913, PLR0917
+        series: Sequence[Series], bucket_s: float, thresh: float, width: int = 1600, height: int = 520,
+        legend: bool = True) -> str:
     """SVG text for the series; x is seconds from the start, y is score 0 to 1.
 
     Each series' line and peak labels are one group, id series-<i>, so a page can
@@ -95,10 +101,10 @@ def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):  #
     pw, ph = width - left - right, height - top - bottom
     duration = max((len(s.ys) for s in series), default=1) * bucket_s
 
-    def x(seconds):
+    def x(seconds: float) -> float:
         return left + pw * seconds / duration
 
-    def y(score):
+    def y(score: float) -> float:
         return top + ph * (1 - score)
 
     out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h}" '
@@ -135,14 +141,14 @@ def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):  #
     return "\n".join(out) + "\n"
 
 
-def encode_scores(ys):
+def encode_scores(ys: Sequence[float]) -> str:
     """Scores as base64 bytes, 0..1 in steps of 1/255: compact enough to inline
     an hour of 0.05 s buckets (about 100 KB a series) and finer than the eye."""
     q = np.rint(np.clip(np.asarray(ys, dtype=np.float64), 0.0, 1.0) * 255).astype(np.uint8)
     return base64.b64encode(q.tobytes()).decode("ascii")
 
 
-def default_bucket(fmt):
+def default_bucket(fmt: str) -> float:
     """Seconds per point: fine for the zoomable page, coarse for a static SVG."""
     return 0.05 if fmt == "html" else 1.0
 
@@ -212,7 +218,8 @@ drag the red line to move the threshold (t resets it) &middot; drag or resize th
 """
 
 
-def build_html(series, bucket_s, thresh, title, duration=None):
+def build_html(series: Sequence[Series], bucket_s: float, thresh: float, title: str,
+               duration: float | None = None) -> str:
     """One self-contained interactive page: the scores inline as JSON, and
     cue_plot.js inline as its script."""
     if duration is None:
@@ -234,7 +241,7 @@ def build_html(series, bucket_s, thresh, title, duration=None):
             .replace("@SCRIPT@", script))
 
 
-def output_format(path):
+def output_format(path: str) -> str:
     """svg for a .svg path, otherwise html."""
     return "svg" if path.lower().endswith(".svg") else "html"
 
@@ -242,7 +249,7 @@ def output_format(path):
 # ---------------------------------------------------------------- audio
 
 
-def cue_series(hay, label, needle, bucket_s, thresh):
+def cue_series(hay: cue_trial.Audio, label: str, needle: cue_trial.Audio, bucket_s: float, thresh: float) -> Series:
     score = cue_trial.similarity(hay, needle)
     spacing = max(needle.size, LABEL_SPACING_S * cue_trial.RATE)
     return Series(label, bucket_max(score, max(1, round(bucket_s * cue_trial.RATE))).tolist(),
@@ -250,7 +257,7 @@ def cue_series(hay, label, needle, bucket_s, thresh):
                   spacing_s=spacing / cue_trial.RATE)
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("episode", help="the episode audio")
     ap.add_argument("cues", nargs="+", metavar="CUE", help="cue clip(s), one series each")
@@ -273,7 +280,7 @@ def main():
     bucket = args.bucket or default_bucket(fmt)
     try:
         hay = cue_trial.decode(args.episode)
-        series = []
+        series: list[Series] = []
         for path in args.cues:
             name, needle = os.path.basename(path), cue_trial.decode(path)
             clips = [(name, needle)]

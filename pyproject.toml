@@ -13,6 +13,7 @@ package = false
 [dependency-groups]
 dev = [
     "ruff>=0.17.7",
+    "scipy-stubs>=1.17.1.5",
 ]
 
 [tool.ruff]
@@ -39,5 +40,4 @@ select = [
 include = ["*.py", "tests"]
 venvPath = "."
 venv = ".venv"
-pythonVersion = "3.11"
 typeCheckingMode = "strict"

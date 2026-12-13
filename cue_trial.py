@@ -82,8 +82,11 @@ import tomllib
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
+from collections.abc import Collection, Iterable, Mapping
+from typing import Any, cast
 
 import numpy as np
+import numpy.typing as npt
 from scipy import signal
 
 RESULT_FORMAT = 7
@@ -138,6 +141,13 @@ max_tail = 240
 
 # ---------------------------------------------------------------- data
 
+# Decoded audio: int16 from ffmpeg, but tests and cue_plot pass floats too.
+Audio = npt.NDArray[np.integer[Any] | np.floating[Any]]
+# One normalised cross-correlation score per lag.
+Scores = npt.NDArray[np.float32]
+# A saved result: see step_run for its keys. It is JSON in and out, so it stays a dict.
+Result = dict[str, Any]
+
 
 @dataclasses.dataclass(frozen=True)
 class Episode:
@@ -151,7 +161,7 @@ class Episode:
 class Show:
     name: str
     feed: str
-    cues: dict  # kind -> absolute path, for the kinds configured
+    cues: dict[str, str]  # kind -> absolute path, for the kinds configured
     max_head: int | None
     max_break: int | None
     max_tail: int | None
@@ -160,7 +170,7 @@ class Show:
     clear_zone: float
     min_gap: float
     episodes: int
-    exclude: re.Pattern | None = None
+    exclude: re.Pattern[str] | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -177,26 +187,27 @@ class Cut:
     kind: str  # head, break, tail
 
     @property
-    def length(self):
+    def length(self) -> float:
         return self.end - self.start
 
 
 # ---------------------------------------------------------------- pure logic
 
 
-def load_shows(path):  # noqa: PLR0912 -- one check after another
+def load_shows(path: str) -> dict[str, Show]:  # noqa: PLR0912 -- one check after another
     """Read shows.toml into {name: Show}; paths resolve against its directory."""
     base = os.path.dirname(os.path.abspath(path))
     with open(path, "rb") as f:
         raw = tomllib.load(f)
-    shows = {}
-    for name, t in raw.items():
+    shows: dict[str, Show] = {}
+    for name, table in raw.items():
         where = f"{path}: [{name}]"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
             raise ValueError(f"{path}: show name {name!r} must be letters, digits, - and _ "
                              "(it becomes a directory name)")
-        if not isinstance(t, dict):
+        if not isinstance(table, dict):
             raise ValueError(f"{where} must be a table")
+        t = cast(dict[str, Any], table)
         unknown = sorted(set(t) - SHOW_KEYS)
         if unknown:
             raise ValueError(f"{where} has unknown key(s) {', '.join(map(repr, unknown))}; "
@@ -219,12 +230,13 @@ def load_shows(path):  # noqa: PLR0912 -- one check after another
         min_gap = float(t.get("min_gap", DEFAULT_MIN_GAP))
         if min_gap <= 0:
             raise ValueError(f"{where}: min_gap {min_gap} must be above 0")
-        exclude = t.get("exclude")
-        if exclude is not None:
+        exclude_text = t.get("exclude")
+        exclude = None
+        if exclude_text is not None:
             try:
-                exclude = re.compile(exclude, re.IGNORECASE)
+                exclude = re.compile(exclude_text, re.IGNORECASE)
             except (re.error, TypeError) as err:
-                raise ValueError(f"{where}: exclude {exclude!r} is not a valid regex: {err}") from None
+                raise ValueError(f"{where}: exclude {exclude_text!r} is not a valid regex: {err}") from None
         shows[name] = Show(
             name=name,
             feed=t["feed"],
@@ -242,12 +254,12 @@ def load_shows(path):  # noqa: PLR0912 -- one check after another
     return shows
 
 
-def without_excluded(show, eps):
+def without_excluded(show: Show, eps: Iterable[Episode]) -> list[Episode]:
     """eps less those whose title matches the show's exclude regex."""
     return [e for e in eps if not (show.exclude and show.exclude.search(e.title))]
 
 
-def similarity(hay, needle, chunk=CHUNK_SECONDS * RATE):
+def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> Scores:
     """Normalised cross-correlation of needle against every window of hay.
 
     Returns one float32 score per lag: index k is the cosine similarity of the cue
@@ -258,14 +270,14 @@ def similarity(hay, needle, chunk=CHUNK_SECONDS * RATE):
     size of one chunk however long the episode: a 4.6-hour episode scored in one
     go needed over 5 GB.
     """
-    needle = np.asarray(needle, dtype=np.float64)
-    n = needle.size
+    needle64 = np.asarray(needle, dtype=np.float64)
+    n = needle64.size
     lags = hay.size - n + 1
     score = np.zeros(max(lags, 0), dtype=np.float32)
-    needle_energy = float(np.dot(needle, needle))
+    needle_energy = float(np.dot(needle64, needle64))
     # Below this the window is near silence, and its score would be noise over noise.
     silence = needle_energy * 1e-4
-    reversed_needle = needle[::-1]
+    reversed_needle = needle64[::-1]
     for start in range(0, max(lags, 0), chunk):
         stop = min(start + chunk, lags)
         seg = np.asarray(hay[start:stop + n - 1], dtype=np.float64)
@@ -279,14 +291,14 @@ def similarity(hay, needle, chunk=CHUNK_SECONDS * RATE):
     return score
 
 
-def find_cue(hay, needle, rate, thresh):
+def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[Match], float]:
     """Where needle occurs in hay, by normalised cross-correlation.
 
     Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
     peak below thresh, which says how much margin the threshold has. Peaks are at
     least one cue-length apart, so a match's own shoulders don't count as misses.
     """
-    n = np.asarray(needle).size
+    n = needle.size
     # Peak-finding on every lag of a long episode needs gigabytes (find_peaks copies
     # to float64, and noise has a local maximum every few samples), so look for
     # peaks among block maxima instead; each keeps its exact lag.
@@ -298,7 +310,7 @@ def find_cue(hay, needle, rate, thresh):
     return matches, float(misses.max()) if misses.size else 0.0
 
 
-def pool_max(score, size):
+def pool_max(score: Scores, size: int) -> tuple[Scores, npt.NDArray[np.intp]]:
     """(values, positions): the maximum of each run of size scores, and its index
     in score. The last run may be short."""
     full = score.size // size * size
@@ -313,7 +325,7 @@ def pool_max(score, size):
     return values, positions
 
 
-def far_quarter(kind, needle):
+def far_quarter(kind: str, needle: Audio) -> tuple[Audio, int]:
     """The show-distant quarter of a begin or end clip, and its offset in samples.
 
     The host talks over the show-side edge of a bumper: the start of a begin cue,
@@ -337,16 +349,16 @@ class Bumper:
     end_match: Match | None
 
     @property
-    def role(self):
+    def role(self) -> str:
         if self.begin and self.end_match:
             return "bumper"
         return "begin" if self.begin else "end"
 
 
-def grouped(matches, merge_gap=MERGE_GAP):
+def grouped(matches: Iterable[tuple[Match, str]], merge_gap: float = MERGE_GAP) -> list[list[tuple[Match, str]]]:
     """Group (Match, kind) pairs into lists whose matches are within merge_gap
     seconds of each other, in time order."""
-    groups = []
+    groups: list[list[tuple[Match, str]]] = []
     for x, kind in sorted(matches, key=lambda p: p[0].start):
         if groups and x.start - max(y.end for y, _ in groups[-1]) <= merge_gap:
             groups[-1].append((x, kind))
@@ -355,7 +367,7 @@ def grouped(matches, merge_gap=MERGE_GAP):
     return groups
 
 
-def bumpers(matches, notes, merge_gap=MERGE_GAP):
+def bumpers(matches: Mapping[str, list[Match]], notes: list[str], merge_gap: float = MERGE_GAP) -> list[Bumper]:
     """Bumpers from {"begin"/"end"/"bumper": [Match]}, in time order.
 
     A bumper that matched the bumper clip opens or closes a break, with its
@@ -363,26 +375,29 @@ def bumpers(matches, notes, merge_gap=MERGE_GAP):
     Otherwise it takes one role: a bumper that matched both the begin and end clips
     is whichever its strongest match was, noted.
     """
-    found = []
+    found: list[Bumper] = []
     tagged = [(x, k) for k in ("begin", "end", "bumper") for x in matches.get(k, [])]
     for g in grouped(tagged, merge_gap):
         start, end = g[0][0].start, max(x.end for x, _ in g)
-        best = {k: max((x for x, kind in g if kind == k), key=lambda x: x.score, default=None)
-                for k in ("begin", "end", "bumper")}
-        if best["bumper"]:
-            found.append(Bumper(start, end, best["begin"] or best["bumper"], best["end"] or best["bumper"]))
+        best_begin, best_end, best_bumper = (
+            max((x for x, kind in g if kind == k), key=lambda x: x.score, default=None)
+            for k in ("begin", "end", "bumper"))
+        if best_bumper:
+            found.append(Bumper(start, end, best_begin or best_bumper, best_end or best_bumper))
             continue
-        role = "begin" if best["end"] is None or (best["begin"] and best["begin"].score >= best["end"].score) else "end"
-        if best["begin"] and best["end"]:
-            notes.append(f"bumper at {fmt_ts(start)} matched begin {best['begin'].score:.2f} and end "
-                         f"{best['end'].score:.2f}; taken as {role}")
-        found.append(Bumper(start, end, best["begin"] if role == "begin" else None,
-                            best["end"] if role == "end" else None))
+        role = "begin" if best_end is None or (best_begin and best_begin.score >= best_end.score) else "end"
+        if best_begin and best_end:
+            notes.append(f"bumper at {fmt_ts(start)} matched begin {best_begin.score:.2f} and end "
+                         f"{best_end.score:.2f}; taken as {role}")
+        found.append(Bumper(start, end, best_begin if role == "begin" else None,
+                            best_end if role == "end" else None))
     return found
 
 
 def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring; splitting it hides the order
-        matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh, clear_zone, min_gap):
+        matches: Mapping[str, list[Match]], partials: Mapping[str, list[Match]], duration: float,
+        max_head: float | None, max_break: float | None, max_tail: float | None, thresh: float,
+        rescue_thresh: float, clear_zone: float, min_gap: float) -> tuple[list[Cut], list[str]]:
     """Turn cue matches into cuts.
 
     matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
@@ -411,26 +426,29 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
     break and there is no tail cut, runs to the end of the file when that is no
     more than max_tail seconds (tried after an end quarter, before a begin one).
 
+    A limit of None (no such cue configured) allows nothing: that cut is left in.
+
     Returns (cuts, notes). Anything ambiguous is left in, with a note saying why.
     """
-    cuts, notes = [], []
+    cuts: list[Cut] = []
+    notes: list[str] = []
     strong = {k: [x for x in ms if x.score >= thresh] for k, ms in matches.items()}
     rescuers = {k: [x for x in ms if x.score >= rescue_thresh] for k, ms in partials.items()}
 
     heads = strong.get("head", [])
     if heads:
         first, *rest = heads
-        if first.end <= max_head:
+        if within(first.end, max_head):
             cuts.append(Cut(0.0, first.end, "head"))
         else:
             notes.append(f"head at {fmt_ts(first.start)} ignored: past max_head {max_head} s")
         notes += [f"head at {fmt_ts(h.start)} ignored: only the first head cue counts" for h in rest]
 
-    tail_start = None
+    tail_start: float | None = None
     for t in strong.get("tail", []):
         if tail_start is not None:
             notes.append(f"tail at {fmt_ts(t.start)} ignored: already cutting from an earlier tail")
-        elif duration - t.start > max_tail:
+        elif not within(duration - t.start, max_tail):
             notes.append(f"tail at {fmt_ts(t.start)} ignored: {duration - t.start:.0f} s from the end, "
                          f"longer than max_tail {max_tail} s")
         else:
@@ -440,7 +458,7 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
     lo_edge = next((c.end for c in cuts if c.kind == "head"), 0.0) + clear_zone
     hi_edge = (tail_start if tail_start is not None else duration) - clear_zone
 
-    def clear(x):
+    def clear(x: Match) -> bool:
         return x.start >= lo_edge and x.end <= hi_edge
 
     mid = [k for k in ("begin", "end", "bumper") if k in strong]
@@ -463,32 +481,34 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
         notes.append(f"dropped {len(crowded)} {what} event(s) less than {min_gap:g} s from another")
     events = [b for i, b in enumerate(found) if i not in crowded]
 
-    pending = None  # index into events of the bumper that opened the current break
-    lonely = []  # indexes into events of bumpers that found no partner
+    # The bumper that opened the current break: its index into events, and its begin match.
+    pending: tuple[int, Match] | None = None
+    lonely: list[int] = []  # indexes into events of bumpers that found no partner
     for i, b in enumerate(events):
         if pending is not None and b.end_match:
-            opener = events[pending]
-            length = b.end_match.end - opener.begin.start
-            if length <= max_break:
-                cuts.append(Cut(opener.begin.start, b.end_match.end, "break"))
+            opener = events[pending[0]]
+            length = b.end_match.end - pending[1].start
+            if within(length, max_break):
+                cuts.append(Cut(pending[1].start, b.end_match.end, "break"))
                 pending = None
                 continue
             notes.append(f"{opener.role} at {fmt_ts(opener.start)} to {b.role} at {fmt_ts(b.start)} is "
                          f"{length:.0f} s, longer than max_break {max_break} s; left in")
-            pending = i if b.begin else None
+            pending = (i, b.begin) if b.begin else None
             continue
         if b.begin:
             if pending is not None:
-                lonely.append(pending)
-            pending = i
+                lonely.append(pending[0])
+            pending = (i, b.begin)
         else:
             lonely.append(i)
     if pending is not None:
-        lonely.append(pending)
-    last_open = pending
+        lonely.append(pending[0])
+    last_open = pending[0] if pending is not None else None
 
-    def rescue_end(i):
-        x = events[i].begin
+    def rescue_end(i: int, x: Match) -> bool:
+        if max_break is None:
+            return False
         hi = min(x.start + max_break, events[i + 1].start if i + 1 < len(events) else duration)
         cands = [r for r in rescuers.get("end", [])
                  if r.start >= x.end and r.end <= hi and r.end - x.start >= min_gap]
@@ -500,8 +520,9 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
                      f"for {events[i].role} at {fmt_ts(events[i].start)}")
         return True
 
-    def rescue_begin(i):
-        x = events[i].end_match
+    def rescue_begin(i: int, x: Match) -> bool:
+        if max_break is None:
+            return False
         lo = max(x.end - max_break, events[i - 1].end if i > 0 else 0.0)
         cands = [r for r in rescuers.get("begin", [])
                  if r.start >= lo and r.end <= x.start and x.end - r.start >= min_gap]
@@ -513,16 +534,15 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
                      f"for {events[i].role} at {fmt_ts(events[i].start)}")
         return True
 
-    def run_to_end(i):
-        x = events[i].begin
-        if i != last_open or max_tail is None or tail_start is not None or duration - x.start > max_tail:
+    def run_to_end(i: int, x: Match) -> bool:
+        if i != last_open or tail_start is not None or not within(duration - x.start, max_tail):
             return False
         cuts.append(Cut(x.start, duration, "tail"))
         notes.append(f"{unpaired(events[i])}; cut to the end of the file, {duration - x.start:.0f} s, "
                      f"within max_tail {max_tail} s")
         return True
 
-    def unpaired(b):
+    def unpaired(b: Bumper) -> str:
         at = fmt_ts(b.start)
         return {"begin": f"begin at {at} has no end",
                 "end": f"end at {at} has no begin",
@@ -530,16 +550,23 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
 
     for i in sorted(set(lonely)):
         b = events[i]
-        if (b.begin and (rescue_end(i) or run_to_end(i))) or (b.end_match and rescue_begin(i)):
+        if (b.begin and (rescue_end(i, b.begin) or run_to_end(i, b.begin))) or (
+                b.end_match and rescue_begin(i, b.end_match)):
             continue
         notes.append(unpaired(b) + ("; ignored" if b.role == "end" else "; left in"))
 
     return sorted(cuts, key=lambda c: c.start), notes
 
 
-def keep_segments(cuts, duration):
+def within(value: float, limit: float | None) -> bool:
+    """Whether value is at most limit. Never with no limit: that cut is not configured."""
+    return limit is not None and value <= limit
+
+
+def keep_segments(cuts: Iterable[Cut], duration: float) -> list[tuple[float, float]]:
     """The parts of the file that survive the cuts."""
-    keep, at = [], 0.0
+    keep: list[tuple[float, float]] = []
+    at = 0.0
     for c in cuts:
         if c.start > at:
             keep.append((at, c.start))
@@ -549,37 +576,39 @@ def keep_segments(cuts, duration):
     return keep
 
 
-def cut_points_in_output(cuts):
+def cut_points_in_output(cuts: Iterable[Cut]) -> list[float]:
     """Where each cut joins in the cut file: its start less everything removed before it."""
-    removed, out = 0.0, []
+    removed = 0.0
+    out: list[float] = []
     for c in cuts:
         out.append(c.start - removed)
         removed += c.length
     return out
 
 
-def parse_feed(xml_bytes):
+def parse_feed(xml_bytes: bytes) -> list[Episode]:
     """Episodes with an audio enclosure, newest first."""
     root = ET.fromstring(xml_bytes)
-    eps = []
+    eps: list[Episode] = []
     for item in root.iter("item"):
         enc = item.find("enclosure")
-        if enc is None or not enc.get("url"):
+        url = enc.get("url") if enc is not None else None
+        if not url:
             continue
         title = (item.findtext("title") or "").strip()
-        guid = (item.findtext("guid") or enc.get("url")).strip()
+        guid = (item.findtext("guid") or url).strip()
         pub = item.findtext("pubDate")
         published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
         if published.tzinfo is None:
             published = published.replace(tzinfo=datetime.UTC)
-        eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=enc.get("url")))
+        eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=url))
     if not eps:
         raise ValueError("feed has no items with an enclosure")
     eps.sort(key=lambda e: datetime.datetime.fromisoformat(e.published), reverse=True)
     return eps
 
 
-def pick_spread(episodes, n, window_days):
+def pick_spread(episodes: list[Episode], n: int, window_days: int) -> list[Episode]:
     """n episodes evenly spaced from newest to oldest within window_days of the newest.
 
     Spreading over time is the point: it tests whether one cue clip still matches
@@ -596,14 +625,14 @@ def pick_spread(episodes, n, window_days):
     return [pool[round(i * last / (n - 1))] for i in range(n)]
 
 
-def episode_filename(ep):
+def episode_filename(ep: Episode) -> str:
     date = ep.published[:10]
     slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
     ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower() or ".mp3"
     return f"{date}-{slug}{ext}"
 
 
-def fmt_ts(seconds):
+def fmt_ts(seconds: float) -> str:
     s = round(seconds)
     h, rem = divmod(s, 3600)
     m, s = divmod(rem, 60)
@@ -613,7 +642,7 @@ def fmt_ts(seconds):
 # ---------------------------------------------------------------- audio
 
 
-def decode(path):
+def decode(path: str) -> npt.NDArray[np.int16]:
     """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
     audio. Kept as int16, a quarter of float64's size; similarity() converts a
     chunk at a time."""
@@ -625,14 +654,14 @@ def decode(path):
     return np.frombuffer(p.stdout, np.int16)
 
 
-def ffmpeg(*args):
+def ffmpeg(*args: str) -> None:
     p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args],
                        capture_output=True, text=True, check=False)
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg {shlex.join(args)} failed: {p.stderr.strip()}")
 
 
-def write_cut(src, dest, keep):
+def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
     """Stream-copy the keep segments into dest (no re-encode)."""
     quoted = "'" + os.path.abspath(src).replace("'", "'\\''") + "'"
     lines = ["ffconcat version 1.0"]
@@ -646,18 +675,18 @@ def write_cut(src, dest, keep):
         os.remove(f.name)
 
 
-def write_snippet(src, dest, start, end):
+def write_snippet(src: str, dest: str, start: float, end: float) -> None:
     ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest)
 
 
 # ---------------------------------------------------------------- interaction
 
 
-def say(text=""):
+def say(text: str = "") -> None:
     print(text, flush=True)
 
 
-def ask(prompt, choices=None):
+def ask(prompt: str, choices: Collection[str] | None = None) -> str:
     """input() that only accepts one of choices."""
     while True:
         a = input(prompt).strip().lower()
@@ -666,12 +695,12 @@ def ask(prompt, choices=None):
         say(f"  please answer one of: {', '.join(repr(c) if c else 'Enter' for c in choices)}")
 
 
-def read_json(path):
+def read_json(path: str) -> Any:
     with open(path) as f:
         return json.load(f)
 
 
-def write_json(path, data):
+def write_json(path: str, data: object) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
         json.dump(data, f, indent=2)
@@ -687,7 +716,7 @@ class SkipShow(Exception):  # noqa: N818 -- control flow, not an error
 
 
 class Paths:
-    def __init__(self, workdir, show):
+    def __init__(self, workdir: str, show: Show) -> None:
         self.root = os.path.join(workdir, show.name)
         self.selection = os.path.join(self.root, "selection.json")
         self.episodes = os.path.join(self.root, "episodes")
@@ -695,31 +724,31 @@ class Paths:
         self.trash = os.path.join(self.root, "trash")
         self.results = os.path.join(self.root, "results")
 
-    def stem(self, ep):
+    def stem(self, ep: Episode) -> str:
         return os.path.splitext(episode_filename(ep))[0]
 
-    def episode(self, ep):
+    def episode(self, ep: Episode) -> str:
         return os.path.join(self.episodes, episode_filename(ep))
 
-    def cut_file(self, ep):
+    def cut_file(self, ep: Episode) -> str:
         return os.path.join(self.cut, episode_filename(ep))
 
-    def trash_dir(self, ep):
+    def trash_dir(self, ep: Episode) -> str:
         return os.path.join(self.trash, self.stem(ep))
 
-    def result(self, ep):
+    def result(self, ep: Episode) -> str:
         return os.path.join(self.results, self.stem(ep) + ".json")
 
 
-def current_result(path):
+def current_result(path: str) -> Result | None:
     """The saved result, or None if there is none or it predates this format."""
     if not os.path.exists(path):
         return None
-    r = read_json(path)
+    r: Result = read_json(path)
     return r if r.get("format") == RESULT_FORMAT else None
 
 
-def step_cues(workdir, show, paths):
+def step_cues(workdir: str, show: Show, paths: Paths) -> None:
     while True:
         missing = [p for p in show.cues.values() if not os.path.isfile(p)]
         if not missing:
@@ -734,7 +763,7 @@ def step_cues(workdir, show, paths):
             raise SkipShow
 
 
-def step_select(show, paths):
+def step_select(show: Show, paths: Paths) -> list[Episode]:
     if os.path.exists(paths.selection):
         saved = [Episode(**e) for e in read_json(paths.selection)]
         kept = without_excluded(show, saved)
@@ -757,7 +786,7 @@ def step_select(show, paths):
     return picked
 
 
-def step_download(paths, eps):
+def step_download(paths: Paths, eps: Iterable[Episode]) -> None:
     os.makedirs(paths.episodes, exist_ok=True)
     for e in eps:
         dest = paths.episode(e)
@@ -771,21 +800,29 @@ def step_download(paths, eps):
         os.replace(tmp, dest)
 
 
-def step_run(show, paths, eps, rerun):
+def load_needles(show: Show) -> tuple[dict[str, Audio], dict[str, list[Audio]]]:
+    """Each cue clip by kind, and the far quarters of the begin and end clips (and the bumper clip) by
+    the edge they find."""
+    needles: dict[str, Audio] = {k: decode(p) for k, p in show.cues.items()}
+    quarters = {k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles]
+                for k in ("begin", "end")}
+    return needles, quarters
+
+
+def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> None:
     os.makedirs(paths.results, exist_ok=True)
     os.makedirs(paths.cut, exist_ok=True)
-    needles = None
+    loaded = None  # decoded on the first episode that needs them
     for e in eps:
         if current_result(paths.result(e)) and not rerun:
             continue
-        if needles is None:
-            needles = {k: decode(p) for k, p in show.cues.items()}
-            quarters = {k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles]
-                        for k in ("begin", "end")}
+        if loaded is None:
+            loaded = load_needles(show)
+        needles, quarters = loaded
         say(f"  Matching: {os.path.basename(paths.episode(e))}")
-        previous = read_json(paths.result(e)) if os.path.exists(paths.result(e)) else None
+        previous: Result | None = read_json(paths.result(e)) if os.path.exists(paths.result(e)) else None
         t0 = time.monotonic()
-        result = {
+        result: Result = {
             "format": RESULT_FORMAT,
             "episode": dataclasses.asdict(e),
             "settings": {"cues": show.cues, "thresh": show.thresh, "rescue_thresh": show.rescue_thresh,
@@ -835,7 +872,7 @@ def step_run(show, paths, eps, rerun):
         say(f"    {outcome} in {result['elapsed_s']:.0f} s" + ("; same cuts, verdict kept" if kept else ""))
 
 
-def carry_verdict(previous, result):
+def carry_verdict(previous: Result | None, result: Result) -> bool:
     """Keep an earlier verdict when re-matching produced exactly the same cuts: what
     was reviewed is unchanged. Returns whether it was kept."""
     if (previous and previous.get("verdict") and not result["error"] and not previous.get("error")
@@ -845,7 +882,7 @@ def carry_verdict(previous, result):
     return False
 
 
-def describe(result):
+def describe(result: Result) -> None:
     if result["error"]:
         say(f"  failed: {result['error']}")
         say("  The real pipeline would publish this episode uncut.")
@@ -860,8 +897,8 @@ def describe(result):
         say(f"    {c['kind']:5} {fmt_ts(c['start'])} - {fmt_ts(c['end'])}  ({c['end'] - c['start']:.0f} s)")
 
 
-def step_review(workdir, show, paths, eps):
-    def rel(p):
+def step_review(workdir: str, show: Show, paths: Paths, eps: list[Episode]) -> None:
+    def rel(p: str) -> str:
         return os.path.relpath(p, workdir)
 
     for i, e in enumerate(eps, 1):
@@ -889,7 +926,7 @@ def step_review(workdir, show, paths, eps):
         write_json(rp, result)
 
 
-def summary_row(show, e, r):
+def summary_row(show: Show, e: Episode, r: Result) -> tuple[str, ...]:
     if r["error"]:
         return (show.name, e.published[:10], e.title, "", f"failed: {r['error']}", "",
                 r["verdict"] or "(not reviewed)", r["notes"])
@@ -902,8 +939,8 @@ def summary_row(show, e, r):
             r["verdict"] or "(not reviewed)", r["notes"])
 
 
-def write_summary(workdir, shows):
-    rows = []
+def write_summary(workdir: str, shows: Iterable[Show]) -> None:
+    rows: list[tuple[str, ...]] = []
     for show in shows:
         paths = Paths(workdir, show)
         if not os.path.exists(paths.selection):
@@ -925,7 +962,7 @@ def write_summary(workdir, shows):
     say(f"\nWritten to {out}")
 
 
-def preflight(workdir):
+def preflight(workdir: str) -> str:
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not on PATH: matching and cutting need it.")
     toml = os.path.join(workdir, "shows.toml")
@@ -937,7 +974,7 @@ def preflight(workdir):
     return toml
 
 
-def main():
+def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--workdir", default=os.path.expanduser("~/cue-trial"),
                     help="where shows.toml, audio and results live (default: %(default)s)")
