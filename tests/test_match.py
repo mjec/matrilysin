@@ -3,6 +3,7 @@
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
+
 import unittest
 
 import numpy as np
@@ -19,7 +20,7 @@ class FindCueTest(unittest.TestCase):
         self.cue = 300 * rng.standard_normal(2 * self.RATE)
         self.hay = 3000 * rng.standard_normal(120 * self.RATE)
         for at in (30, 80):
-            self.hay[at * self.RATE:at * self.RATE + self.cue.size] = self.cue
+            self.hay[at * self.RATE : at * self.RATE + self.cue.size] = self.cue
 
     def test_finds_a_quiet_cue_in_loud_audio_with_a_score_near_one(self) -> None:
         matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
@@ -29,14 +30,14 @@ class FindCueTest(unittest.TestCase):
         self.assertLess(best_miss, 0.2)
 
     def test_a_partial_cue_scores_lower_than_a_whole_one(self) -> None:
-        self.hay[80 * self.RATE + self.RATE:80 * self.RATE + self.cue.size] = 0  # second half gone
+        self.hay[80 * self.RATE + self.RATE : 80 * self.RATE + self.cue.size] = 0  # second half gone
         matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
         self.assertEqual([x.start for x in matches], [30.0])
         self.assertGreater(best_miss, 0.5)
 
     def test_digital_silence_scores_zero_not_nan(self) -> None:
         hay = np.zeros(10 * self.RATE)
-        hay[5 * self.RATE:5 * self.RATE + self.cue.size] = self.cue
+        hay[5 * self.RATE : 5 * self.RATE + self.cue.size] = self.cue
         matches, best_miss = match.find_cue(hay, self.cue, self.RATE, thresh=0.8)
         self.assertEqual([x.start for x in matches], [5.0])
         self.assertFalse(np.isnan(best_miss))
@@ -49,7 +50,7 @@ class SimilarityTest(unittest.TestCase):
         rng = np.random.default_rng(2)
         self.cue = 300 * rng.standard_normal(self.RATE)
         self.hay = 3000 * rng.standard_normal(20 * self.RATE)
-        self.hay[5 * self.RATE:6 * self.RATE] = self.cue
+        self.hay[5 * self.RATE : 6 * self.RATE] = self.cue
 
     def test_one_score_per_lag_and_a_cue_scores_one_at_its_position(self) -> None:
         score = match.similarity(self.hay, self.cue)
@@ -60,7 +61,7 @@ class SimilarityTest(unittest.TestCase):
 
     def test_near_silent_windows_score_zero_not_nan(self) -> None:
         hay = np.zeros(10 * self.RATE)
-        hay[5 * self.RATE:6 * self.RATE] = self.cue
+        hay[5 * self.RATE : 6 * self.RATE] = self.cue
         score = match.similarity(hay, self.cue)
         self.assertFalse(np.isnan(score).any())
         self.assertEqual(score[0], 0.0)

@@ -29,6 +29,7 @@ Cue kinds and how breaks are planned: see matrilysin.plan, appended below in --h
 
 Needs ffmpeg on PATH.
 """
+
 import argparse
 import dataclasses
 import datetime
@@ -57,10 +58,18 @@ DEFAULT_EPISODES = 5
 DEFAULT_WINDOW_DAYS = 365
 USER_AGENT = "cue-trial/0.4"
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
-LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break",
-             "tail": "max_tail"}
-SHOW_KEYS = {"feed", "exclude", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes",
-             *CUE_KINDS, *LIMIT_FOR.values()}
+LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break", "tail": "max_tail"}
+SHOW_KEYS = {
+    "feed",
+    "exclude",
+    "thresh",
+    "rescue_thresh",
+    "clear_zone",
+    "min_gap",
+    "episodes",
+    *CUE_KINDS,
+    *LIMIT_FOR.values(),
+}
 VERDICTS = {
     "g": "good",
     "m": "missed an ad",
@@ -128,15 +137,17 @@ def load_shows(path: str) -> dict[str, Show]:  # noqa: PLR0912 -- one check afte
     for name, table in raw.items():
         where = f"{path}: [{name}]"
         if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
-            raise ValueError(f"{path}: show name {name!r} must be letters, digits, - and _ "
-                             "(it becomes a directory name)")
+            raise ValueError(
+                f"{path}: show name {name!r} must be letters, digits, - and _ (it becomes a directory name)"
+            )
         if not isinstance(table, dict):
             raise ValueError(f"{where} must be a table")
         t = cast(dict[str, Any], table)
         unknown = sorted(set(t) - SHOW_KEYS)
         if unknown:
-            raise ValueError(f"{where} has unknown key(s) {', '.join(map(repr, unknown))}; "
-                             f"allowed: {', '.join(sorted(SHOW_KEYS))}")
+            raise ValueError(
+                f"{where} has unknown key(s) {', '.join(map(repr, unknown))}; allowed: {', '.join(sorted(SHOW_KEYS))}"
+            )
         if "feed" not in t:
             raise ValueError(f"{where} is missing required key 'feed'")
         kinds = [k for k in CUE_KINDS if k in t]
@@ -290,8 +301,10 @@ def step_select(show: Show, paths: Paths) -> list[Episode]:
         saved = [Episode(**e) for e in read_json(paths.selection)]
         kept = without_excluded(show, saved)
         if len(kept) < len(saved):
-            say(f"  Excluded {len(saved) - len(kept)} of the {len(saved)} selected episodes by title; "
-                "delete selection.json to re-pick a full sample")
+            say(
+                f"  Excluded {len(saved) - len(kept)} of the {len(saved)} selected episodes by title; "
+                "delete selection.json to re-pick a full sample"
+            )
         return kept
     say(f"  Fetching {show.feed}")
     req = urllib.request.Request(show.feed, headers={"User-Agent": USER_AGENT})
@@ -326,8 +339,9 @@ def load_needles(show: Show) -> tuple[dict[str, Audio], dict[str, list[Audio]]]:
     """Each cue clip by kind, and the far quarters of the begin and end clips (and the bumper clip) by
     the edge they find."""
     needles: dict[str, Audio] = {k: decode(p) for k, p in show.cues.items()}
-    quarters = {k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles]
-                for k in ("begin", "end")}
+    quarters = {
+        k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles] for k in ("begin", "end")
+    }
     return needles, quarters
 
 
@@ -347,9 +361,16 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
         result: Result = {
             "format": RESULT_FORMAT,
             "episode": dataclasses.asdict(e),
-            "settings": {"cues": show.cues, "thresh": show.thresh, "rescue_thresh": show.rescue_thresh,
-                         "clear_zone": show.clear_zone, "min_gap": show.min_gap,
-                         "max_head": show.max_head, "max_break": show.max_break, "max_tail": show.max_tail},
+            "settings": {
+                "cues": show.cues,
+                "thresh": show.thresh,
+                "rescue_thresh": show.rescue_thresh,
+                "clear_zone": show.clear_zone,
+                "min_gap": show.min_gap,
+                "max_head": show.max_head,
+                "max_break": show.max_break,
+                "max_tail": show.max_tail,
+            },
             "error": None,
             "verdict": None,
             "notes": "",
@@ -363,12 +384,23 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
             duration = hay.size / RATE
             found = {k: find_cue(hay, n, RATE, show.thresh) for k, n in needles.items()}
             matches = {k: ms for k, (ms, _) in found.items()}
-            partials = {k: sorted((x for q in qs for x in find_cue(hay, q, RATE, show.rescue_thresh)[0]),
-                                  key=lambda x: x.start)
-                        for k, qs in quarters.items() if qs}
-            cuts, notes = plan_cuts(matches, partials, duration, show.max_head, show.max_break,
-                                    show.max_tail, show.thresh, show.rescue_thresh, show.clear_zone,
-                                    show.min_gap)
+            partials = {
+                k: sorted((x for q in qs for x in find_cue(hay, q, RATE, show.rescue_thresh)[0]), key=lambda x: x.start)
+                for k, qs in quarters.items()
+                if qs
+            }
+            cuts, notes = plan_cuts(
+                matches,
+                partials,
+                duration,
+                show.max_head,
+                show.max_break,
+                show.max_tail,
+                show.thresh,
+                show.rescue_thresh,
+                show.clear_zone,
+                show.min_gap,
+            )
             result.update(
                 duration=duration,
                 matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in matches.items()},
@@ -382,23 +414,30 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
                 os.makedirs(trash)
                 ext = os.path.splitext(paths.episode(e))[1]
                 for i, c in enumerate(cuts, 1):
-                    write_snippet(paths.episode(e), os.path.join(trash, f"{i:02}-{c.kind}{ext}"),
-                                  c.start, c.end)
+                    write_snippet(paths.episode(e), os.path.join(trash, f"{i:02}-{c.kind}{ext}"), c.start, c.end)
         except RuntimeError as err:
             result["error"] = str(err)
         result["elapsed_s"] = round(time.monotonic() - t0, 1)
         kept = carry_verdict(previous, result)
         write_json(paths.result(e), result)
-        outcome = (f"failed: {result['error']}" if result["error"]
-                   else f"{len(result['cuts'])} cut(s), {len(result['plan_notes'])} note(s)")
+        outcome = (
+            f"failed: {result['error']}"
+            if result["error"]
+            else f"{len(result['cuts'])} cut(s), {len(result['plan_notes'])} note(s)"
+        )
         say(f"    {outcome} in {result['elapsed_s']:.0f} s" + ("; same cuts, verdict kept" if kept else ""))
 
 
 def carry_verdict(previous: Result | None, result: Result) -> bool:
     """Keep an earlier verdict when re-matching produced exactly the same cuts: what
     was reviewed is unchanged. Returns whether it was kept."""
-    if (previous and previous.get("verdict") and not result["error"] and not previous.get("error")
-            and previous.get("cuts") == result["cuts"]):
+    if (
+        previous
+        and previous.get("verdict")
+        and not result["error"]
+        and not previous.get("error")
+        and previous.get("cuts") == result["cuts"]
+    ):
         result["verdict"], result["notes"] = previous["verdict"], previous.get("notes", "")
         return True
     return False
@@ -450,15 +489,33 @@ def step_review(workdir: str, show: Show, paths: Paths, eps: list[Episode]) -> N
 
 def summary_row(show: Show, e: Episode, r: Result) -> tuple[str, ...]:
     if r["error"]:
-        return (show.name, e.published[:10], e.title, "", f"failed: {r['error']}", "",
-                r["verdict"] or "(not reviewed)", r["notes"])
+        return (
+            show.name,
+            e.published[:10],
+            e.title,
+            "",
+            f"failed: {r['error']}",
+            "",
+            r["verdict"] or "(not reviewed)",
+            r["notes"],
+        )
     matches = "; ".join(
-        f"{k} {len(ms)}" + (f" (min {min(x['score'] for x in ms):.2f}" if ms else " (")
+        f"{k} {len(ms)}"
+        + (f" (min {min(x['score'] for x in ms):.2f}" if ms else " (")
         + f", next {r['best_miss'][k]:.2f})"
-        for k, ms in r["matches"].items())
+        for k, ms in r["matches"].items()
+    )
     cuts = ", ".join(f"{c['kind']} {fmt_ts(c['start'])}+{c['end'] - c['start']:.0f}s" for c in r["cuts"])
-    return (show.name, e.published[:10], e.title, matches, cuts or "none", " / ".join(r["plan_notes"]),
-            r["verdict"] or "(not reviewed)", r["notes"])
+    return (
+        show.name,
+        e.published[:10],
+        e.title,
+        matches,
+        cuts or "none",
+        " / ".join(r["plan_notes"]),
+        r["verdict"] or "(not reviewed)",
+        r["notes"],
+    )
 
 
 def write_summary(workdir: str, shows: Iterable[Show]) -> None:
@@ -471,11 +528,15 @@ def write_summary(workdir: str, shows: Iterable[Show]) -> None:
             r = current_result(paths.result(e))
             if r:
                 rows.append(summary_row(show, e, r))
-    lines = ["| show | date | episode | matches | cuts | plan notes | verdict | notes |",
-             "|---|---|---|---|---|---|---|---|"]
+    lines = [
+        "| show | date | episode | matches | cuts | plan notes | verdict | notes |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
     lines += ["| " + " | ".join(str(c).replace("|", "\\|") for c in row) + " |" for row in rows]
-    lines += ["", "matches: count per cue, the lowest matching score, and the best score below "
-              "the threshold (the margin)."]
+    lines += [
+        "",
+        "matches: count per cue, the lowest matching score, and the best score below the threshold (the margin).",
+    ]
     out = os.path.join(workdir, "summary.md")
     with open(out, "w") as f:
         f.write("\n".join(lines) + "\n")
@@ -497,13 +558,16 @@ def preflight(workdir: str) -> str:
 
 
 def main() -> None:
-    ap = argparse.ArgumentParser(description=f"{__doc__}\n{plan.__doc__}",
-                                 formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--workdir", default=os.path.expanduser("~/cue-trial"),
-                    help="where shows.toml, audio and results live (default: %(default)s)")
+    ap = argparse.ArgumentParser(
+        description=f"{__doc__}\n{plan.__doc__}", formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    ap.add_argument(
+        "--workdir",
+        default=os.path.expanduser("~/cue-trial"),
+        help="where shows.toml, audio and results live (default: %(default)s)",
+    )
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
-    ap.add_argument("--rerun", action="store_true",
-                    help="match every episode again, discarding verdicts")
+    ap.add_argument("--rerun", action="store_true", help="match every episode again, discarding verdicts")
     args = ap.parse_args()
 
     workdir = os.path.abspath(args.workdir)

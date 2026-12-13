@@ -3,6 +3,7 @@
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
+
 import datetime
 import os
 import tempfile
@@ -49,13 +50,20 @@ class LoadShowsTest(unittest.TestCase):
         return d, p
 
     def test_paths_resolve_against_the_workdir_and_defaults_fill_in(self) -> None:
-        d, p = self.write('[money-stuff]\nfeed = "https://f.example/rss"\n'
-                          'begin = "cues/b.wav"\nend = "cues/e.wav"\nmax_break = 240\n'
-                          'tail = "cues/t.wav"\nmax_tail = 180\n')
+        d, p = self.write(
+            '[money-stuff]\nfeed = "https://f.example/rss"\n'
+            'begin = "cues/b.wav"\nend = "cues/e.wav"\nmax_break = 240\n'
+            'tail = "cues/t.wav"\nmax_tail = 180\n'
+        )
         s = c.load_shows(p)["money-stuff"]
-        self.assertEqual(s.cues, {"begin": os.path.join(d, "cues/b.wav"),
-                                  "end": os.path.join(d, "cues/e.wav"),
-                                  "tail": os.path.join(d, "cues/t.wav")})
+        self.assertEqual(
+            s.cues,
+            {
+                "begin": os.path.join(d, "cues/b.wav"),
+                "end": os.path.join(d, "cues/e.wav"),
+                "tail": os.path.join(d, "cues/t.wav"),
+            },
+        )
         self.assertEqual((s.max_head, s.max_break, s.max_tail), (None, 240, 180))
         self.assertEqual(s.thresh, match.DEFAULT_THRESH)
         self.assertEqual(s.rescue_thresh, c.DEFAULT_RESCUE_THRESH)
@@ -66,8 +74,12 @@ class LoadShowsTest(unittest.TestCase):
     def test_exclude_drops_episodes_whose_title_matches_anywhere_ignoring_case(self) -> None:
         _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nexclude = "could happen here|^best of"\n')
         s = c.load_shows(p)["bb"]
-        eps = [ep(1, "Part One: Galton"), ep(2, "IT COULD HAPPEN HERE Weekly 212"), ep(3, "Best Of: Sylvia"),
-               ep(4, "The best of times")]
+        eps = [
+            ep(1, "Part One: Galton"),
+            ep(2, "IT COULD HAPPEN HERE Weekly 212"),
+            ep(3, "Best Of: Sylvia"),
+            ep(4, "The best of times"),
+        ]
         self.assertEqual([e.title for e in c.without_excluded(s, eps)], ["Part One: Galton", "The best of times"])
 
     def test_without_exclude_every_episode_stays(self) -> None:
@@ -96,8 +108,7 @@ class LoadShowsTest(unittest.TestCase):
             c.load_shows(p)
 
     def test_a_bumper_clip_can_have_a_begin_or_end_clip_alongside(self) -> None:
-        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\n'
-                          'max_tail = 420\n')
+        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\nmax_tail = 420\n')
         s = c.load_shows(p)["bb"]
         self.assertEqual(set(s.cues), {"bumper", "begin"})
         self.assertEqual(s.max_tail, 420)

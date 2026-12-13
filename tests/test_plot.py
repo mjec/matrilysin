@@ -5,6 +5,7 @@ The page's own logic is tested in plot.test.js (see test_plot_js.py).
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
+
 import base64
 import json
 import re
@@ -64,8 +65,10 @@ class TicksTest(unittest.TestCase):
 
 class BuildSvgTest(unittest.TestCase):
     def build(self, **kw: Any) -> str:
-        series = [p.Series("begin.wav", [0.0, 0.5, 1.0], [(2.0, 1.0)]),
-                  p.Series("end.wav first ¼", [0.2, 0.1, 0.3], [])]
+        series = [
+            p.Series("begin.wav", [0.0, 0.5, 1.0], [(2.0, 1.0)]),
+            p.Series("end.wav first ¼", [0.2, 0.1, 0.3], []),
+        ]
         return p.build_svg(series, bucket_s=1.0, thresh=0.8, **kw)
 
     def test_is_well_formed_svg_with_a_polyline_per_series(self) -> None:
@@ -121,8 +124,10 @@ def payload_of(doc: str) -> str:
 
 class BuildHtmlTest(unittest.TestCase):
     def build(self) -> str:
-        series = [p.Series("begin.wav", [0.0, 1.0], [(1.0, 1.0)], spacing_s=12.0),
-                  p.Series("a&b</script><c>.wav", [0.2, 0.1], [])]
+        series = [
+            p.Series("begin.wav", [0.0, 1.0], [(1.0, 1.0)], spacing_s=12.0),
+            p.Series("a&b</script><c>.wav", [0.2, 0.1], []),
+        ]
         return p.build_html(series, bucket_s=0.05, thresh=0.8, title="ep<1>.mp3", duration=0.1)
 
     def test_is_one_page_with_the_payload_and_the_script_inlined(self) -> None:
@@ -134,8 +139,9 @@ class BuildHtmlTest(unittest.TestCase):
 
     def test_payload_carries_each_series(self) -> None:
         data = json.loads(payload_of(self.build()))
-        self.assertEqual((data["title"], data["bucket_s"], data["thresh"], data["duration"]),
-                         ("ep<1>.mp3", 0.05, 0.8, 0.1))
+        self.assertEqual(
+            (data["title"], data["bucket_s"], data["thresh"], data["duration"]), ("ep<1>.mp3", 0.05, 0.8, 0.1)
+        )
         labels = [s["label"] for s in data["series"]]
         self.assertEqual(labels, ["begin.wav", "a&b</script><c>.wav"])
         self.assertEqual([s["spacing_s"] for s in data["series"]], [12.0, p.LABEL_SPACING_S])

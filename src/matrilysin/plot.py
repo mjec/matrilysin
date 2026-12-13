@@ -24,6 +24,7 @@ from plot.js, with scores at 0.05 s resolution:
 -o something.svg writes a static SVG instead, at 1 s resolution. Open either in
 any browser. Needs ffmpeg on PATH.
 """
+
 import argparse
 import base64
 import html
@@ -85,8 +86,8 @@ def ticks(duration: float) -> list[int]:
 
 
 def build_svg(  # noqa: PLR0913, PLR0917
-        series: Sequence[Series], bucket_s: float, thresh: float, width: int = 1600, height: int = 520,
-        legend: bool = True) -> str:
+    series: Sequence[Series], bucket_s: float, thresh: float, width: int = 1600, height: int = 520, legend: bool = True
+) -> str:
     """SVG text for the series; x is seconds from the start, y is score 0 to 1.
 
     Each series' line and peak labels are one group, id series-<i>, so a page can
@@ -105,9 +106,11 @@ def build_svg(  # noqa: PLR0913, PLR0917
     def y(score: float) -> float:
         return top + ph * (1 - score)
 
-    out = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h}" '
-           f'viewBox="0 0 {width} {total_h}" font-family="sans-serif" font-size="12">',
-           f'<rect width="{width}" height="{total_h}" fill="white"/>']
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{total_h}" '
+        f'viewBox="0 0 {width} {total_h}" font-family="sans-serif" font-size="12">',
+        f'<rect width="{width}" height="{total_h}" fill="white"/>',
+    ]
     for i in range(6):
         v = i / 5
         out.append(f'<line x1="{left}" y1="{y(v):.1f}" x2="{left + pw}" y2="{y(v):.1f}" stroke="#ddd"/>')
@@ -116,24 +119,30 @@ def build_svg(  # noqa: PLR0913, PLR0917
         out.append(f'<line x1="{x(t):.1f}" y1="{top}" x2="{x(t):.1f}" y2="{top + ph}" stroke="#eee"/>')
         out.append(f'<text x="{x(t):.1f}" y="{top + ph + 16}" text-anchor="middle">{plan.fmt_ts(t)}</text>')
     out.append(f'<rect x="{left}" y="{top}" width="{pw}" height="{ph}" fill="none" stroke="#999"/>')
-    out.append(f'<line x1="{left}" y1="{y(thresh):.1f}" x2="{left + pw}" y2="{y(thresh):.1f}" '
-               f'stroke="#c00" stroke-dasharray="6 4"/>')
-    out.append(f'<text x="{left + pw - 4}" y="{y(thresh) - 4:.1f}" text-anchor="end" fill="#c00">'
-               f'thresh {thresh:g}</text>')
+    out.append(
+        f'<line x1="{left}" y1="{y(thresh):.1f}" x2="{left + pw}" y2="{y(thresh):.1f}" '
+        f'stroke="#c00" stroke-dasharray="6 4"/>'
+    )
+    out.append(
+        f'<text x="{left + pw - 4}" y="{y(thresh) - 4:.1f}" text-anchor="end" fill="#c00">thresh {thresh:g}</text>'
+    )
     for i, s in enumerate(series):
         colour = PALETTE[i % len(PALETTE)]
         points = " ".join(f"{x(j * bucket_s):.1f},{y(v):.1f}" for j, v in enumerate(s.ys))
         out.append(f'<g id="series-{i}">')
         out.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.2"/>')
         for seconds, score in s.peaks:
-            out.append(f'<text x="{x(seconds):.1f}" y="{y(score) - 4:.1f}" text-anchor="middle" '
-                       f'fill="{colour}">{plan.fmt_ts(seconds)} {score:.2f}</text>')
+            out.append(
+                f'<text x="{x(seconds):.1f}" y="{y(score) - 4:.1f}" text-anchor="middle" '
+                f'fill="{colour}">{plan.fmt_ts(seconds)} {score:.2f}</text>'
+            )
         out.append("</g>")
         if not legend:
             continue
         ly = height + 8 + legend_row * i + 10
-        out.append(f'<line x1="{left}" y1="{ly - 4}" x2="{left + 28}" y2="{ly - 4}" stroke="{colour}" '
-                   f'stroke-width="3"/>')
+        out.append(
+            f'<line x1="{left}" y1="{ly - 4}" x2="{left + 28}" y2="{ly - 4}" stroke="{colour}" stroke-width="3"/>'
+        )
         out.append(f'<text x="{left + 36}" y="{ly}">{html.escape(s.label, quote=False)}</text>')
     out.append("</svg>")
     return "\n".join(out) + "\n"
@@ -216,8 +225,9 @@ drag the red line to move the threshold (t resets it) &middot; drag or resize th
 """
 
 
-def build_html(series: Sequence[Series], bucket_s: float, thresh: float, title: str,
-               duration: float | None = None) -> str:
+def build_html(
+    series: Sequence[Series], bucket_s: float, thresh: float, title: str, duration: float | None = None
+) -> str:
     """One self-contained interactive page: the scores inline as JSON, and
     plot.js inline as its script."""
     if duration is None:
@@ -227,15 +237,20 @@ def build_html(series: Sequence[Series], bucket_s: float, thresh: float, title: 
         "bucket_s": bucket_s,
         "thresh": thresh,
         "duration": duration,
-        "series": [{"label": s.label, "colour": PALETTE[i % len(PALETTE)], "spacing_s": s.spacing_s,
-                    "scores": encode_scores(s.ys)} for i, s in enumerate(series)],
+        "series": [
+            {
+                "label": s.label,
+                "colour": PALETTE[i % len(PALETTE)],
+                "spacing_s": s.spacing_s,
+                "scores": encode_scores(s.ys),
+            }
+            for i, s in enumerate(series)
+        ],
     }
     # "<\/" is still "</" to JSON, but can't close the script element early.
     data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     script = resources.files(__package__).joinpath("plot.js").read_text(encoding="utf-8")
-    return (PAGE_TEMPLATE.replace("@TITLE@", html.escape(title))
-            .replace("@PAYLOAD@", data)
-            .replace("@SCRIPT@", script))
+    return PAGE_TEMPLATE.replace("@TITLE@", html.escape(title)).replace("@PAYLOAD@", data).replace("@SCRIPT@", script)
 
 
 def output_format(path: str) -> str:
@@ -249,25 +264,36 @@ def output_format(path: str) -> str:
 def cue_series(hay: match.Audio, label: str, needle: match.Audio, bucket_s: float, thresh: float) -> Series:
     score = match.similarity(hay, needle)
     spacing = max(needle.size, LABEL_SPACING_S * match.RATE)
-    return Series(label, bucket_max(score, max(1, round(bucket_s * match.RATE))).tolist(),
-                  peaks_above(score, match.RATE, thresh, spacing),
-                  spacing_s=spacing / match.RATE)
+    return Series(
+        label,
+        bucket_max(score, max(1, round(bucket_s * match.RATE))).tolist(),
+        peaks_above(score, match.RATE, thresh, spacing),
+        spacing_s=spacing / match.RATE,
+    )
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("episode", help="the episode audio")
     ap.add_argument("cues", nargs="+", metavar="CUE", help="cue clip(s), one series each")
-    ap.add_argument("--quarters", action="store_true",
-                    help="also plot the first and last quarter of each cue")
-    ap.add_argument("--thresh", type=float, default=match.DEFAULT_THRESH,
-                    help="threshold line, and the floor for labelled peaks (default: %(default)s)")
-    ap.add_argument("--bucket", type=float,
-                    help="seconds per plotted point; the max score in each is kept "
-                         "(default: 0.05 for HTML, 1 for SVG)")
-    ap.add_argument("-o", "--output",
-                    help="file to write: .svg for a static SVG, otherwise the interactive HTML page "
-                         "(default: <episode stem>-cues.html here)")
+    ap.add_argument("--quarters", action="store_true", help="also plot the first and last quarter of each cue")
+    ap.add_argument(
+        "--thresh",
+        type=float,
+        default=match.DEFAULT_THRESH,
+        help="threshold line, and the floor for labelled peaks (default: %(default)s)",
+    )
+    ap.add_argument(
+        "--bucket",
+        type=float,
+        help="seconds per plotted point; the max score in each is kept (default: 0.05 for HTML, 1 for SVG)",
+    )
+    ap.add_argument(
+        "-o",
+        "--output",
+        help="file to write: .svg for a static SVG, otherwise the interactive HTML page "
+        "(default: <episode stem>-cues.html here)",
+    )
     args = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
@@ -283,7 +309,7 @@ def main() -> None:
             clips = [(name, needle)]
             if args.quarters:
                 q = needle.size // 4
-                clips += [(f"{name} first ¼", needle[:q]), (f"{name} last ¼", needle[needle.size - q:])]
+                clips += [(f"{name} first ¼", needle[:q]), (f"{name} last ¼", needle[needle.size - q :])]
             for label, clip in clips:
                 print(f"matching {label}", flush=True)
                 series.append(cue_series(hay, label, clip, bucket, args.thresh))
@@ -293,8 +319,9 @@ def main() -> None:
         if fmt == "svg":
             f.write(build_svg(series, bucket, args.thresh))
         else:
-            f.write(build_html(series, bucket, args.thresh, os.path.basename(args.episode),
-                               duration=hay.size / match.RATE))
+            f.write(
+                build_html(series, bucket, args.thresh, os.path.basename(args.episode), duration=hay.size / match.RATE)
+            )
     print(f"wrote {out}")
     for s in series:
         print(f"  {s.label}: " + (", ".join(f"{plan.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))

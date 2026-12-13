@@ -5,6 +5,7 @@ test the page, never to build or view it.
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
+
 import os
 import shutil
 import subprocess

@@ -4,6 +4,7 @@ Matching is normalised cross-correlation (cosine similarity, 1.0 = the identical
 waveform) on 8 kHz mono, so a quiet cue under a loud show still scores near 1.0
 and loud speech does not. A cue scores thresh or more to count on its own.
 """
+
 import dataclasses
 from typing import Any
 
@@ -50,7 +51,7 @@ def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> 
     reversed_needle = needle64[::-1]
     for start in range(0, max(lags, 0), chunk):
         stop = min(start + chunk, lags)
-        seg = np.asarray(hay[start:stop + n - 1], dtype=np.float64)
+        seg = np.asarray(hay[start : stop + n - 1], dtype=np.float64)
         corr = signal.oaconvolve(seg, reversed_needle, mode="valid")
         cum = np.concatenate(([0.0], np.cumsum(seg * seg)))
         window_energy = cum[n:] - cum[:-n]
@@ -74,8 +75,9 @@ def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[
     # peaks among block maxima instead; each keeps its exact lag.
     values, positions = pool_max(similarity(hay, needle), POOL_SAMPLES)
     peaks, _ = signal.find_peaks(values, distance=max(1, n // POOL_SAMPLES))
-    matches = [Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k]))
-               for k in peaks if values[k] >= thresh]
+    matches = [
+        Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k])) for k in peaks if values[k] >= thresh
+    ]
     misses = values[peaks][values[peaks] < thresh]
     return matches, float(misses.max()) if misses.size else 0.0
 
@@ -104,5 +106,5 @@ def far_quarter(kind: str, needle: Audio) -> tuple[Audio, int]:
     """
     q = needle.size // 4
     if kind == "begin":
-        return needle[needle.size - q:], needle.size - q
+        return needle[needle.size - q :], needle.size - q
     return needle[:q], 0

@@ -3,6 +3,7 @@
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
+
 import unittest
 
 from matrilysin import feed
@@ -48,13 +49,18 @@ class ParseFeedTest(unittest.TestCase):
 
 class EpisodeFilenameTest(unittest.TestCase):
     def test_date_and_slug_and_extension_from_url_path(self) -> None:
-        e = feed.Episode(guid="x", title="Ep. 12: Money & Stuff!", published="2026-12-08T10:00:00-05:00",
-                      url="https://cdn.example/path/file.M4A?x=1")
+        e = feed.Episode(
+            guid="x",
+            title="Ep. 12: Money & Stuff!",
+            published="2026-12-08T10:00:00-05:00",
+            url="https://cdn.example/path/file.M4A?x=1",
+        )
         self.assertEqual(feed.episode_filename(e), "2026-12-08-ep-12-money-stuff.m4a")
 
     def test_defaults_to_mp3_and_truncates_long_titles(self) -> None:
-        e = feed.Episode(guid="x", title="a" * 200, published="2026-12-08T10:00:00+00:00",
-                      url="https://cdn.example/stream")
+        e = feed.Episode(
+            guid="x", title="a" * 200, published="2026-12-08T10:00:00+00:00", url="https://cdn.example/stream"
+        )
         name = feed.episode_filename(e)
         self.assertTrue(name.endswith(".mp3"))
         self.assertLessEqual(len(name), 80)
