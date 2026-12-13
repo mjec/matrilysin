@@ -16,7 +16,8 @@ class FindCueTest(unittest.TestCase):
 
     def setUp(self) -> None:
         rng = np.random.default_rng(1)
-        # A cue 20 dB quieter than the "show": the case cutbynoise's unnormalised score missed.
+        # A cue 20 dB quieter than the "show": the case cutbynoise's unnormalised
+        # score missed.
         self.cue = 300 * rng.standard_normal(2 * self.RATE)
         self.hay = 3000 * rng.standard_normal(120 * self.RATE)
         for at in (30, 80):
@@ -69,7 +70,8 @@ class SimilarityTest(unittest.TestCase):
 
     def test_chunked_scores_match_unchunked_across_boundaries(self) -> None:
         whole = match.similarity(self.hay, self.cue, chunk=10**9)
-        # chunks of 5.5 s put a boundary inside the cue; 0.3 s is shorter than the cue itself
+        # chunks of 5.5 s put a boundary inside the cue; 0.3 s is shorter than the
+        # cue itself
         for chunk in (5500, 300):
             chunked = match.similarity(self.hay, self.cue, chunk=chunk)
             self.assertEqual(chunked.shape, whole.shape)

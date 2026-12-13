@@ -19,20 +19,21 @@ hold the same sting as their breaks.
 Mid-roll matches a few seconds apart are one bumper. One that matched the bumper
 clip can open or close a break. Otherwise it either opens one or closes one: if
 it matched both the begin and end clips, the stronger match decides, and a note
-says so. Walking through the bumpers in order, one opens a break and the next that
-can close it does, if the break comes out no longer than max_break. A break still open at the
-end, opened within max_tail seconds of the end of the file, runs to the end. Bumpers less than min_gap
-seconds from another are dropped: real ones are separated by ad breaks or show
-segments, both longer than that. Anything that does not fit (a begin with no
-end, a break longer than max_break, a tail further than max_tail from the end) is
-left in and noted: a missed ad beats cut content.
+says so. Walking through the bumpers in order, one opens a break and the next
+that can close it does, if the break comes out no longer than max_break. A break
+still open at the end, opened within max_tail seconds of the end of the file,
+runs to the end. Bumpers less than min_gap seconds from another are dropped:
+real ones are separated by ad breaks or show segments, both longer than that.
+Anything that does not fit (a begin with no end, a break longer than max_break,
+a tail further than max_tail from the end) is left in and noted: a missed ad
+beats cut content.
 
 The host often talks over the show-side edge of a bumper (the start of a begin
 cue, the end of an end cue), which drags the whole clip's score down. So the
-show-distant quarter of each begin and end clip (both quarters of a bumper
-clip) is matched too, and a quarter
-scoring rescue_thresh or more completes a break whose other cue is strong. Such a
-cut starts (or ends) at the clean quarter, so voiced-over words stay in.
+show-distant quarter of each begin and end clip (both quarters of a bumper clip)
+is matched too, and a quarter scoring rescue_thresh or more completes a break
+whose other cue is strong. Such a cut starts (or ends) at the clean quarter, so
+voiced-over words stay in.
 """
 
 import dataclasses
@@ -127,31 +128,32 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
 ) -> tuple[list[Cut], list[str]]:
     """Turn cue matches into cuts.
 
-    matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
-    scoring thresh or more count.
-    partials: {"begin"/"end": [Match]} of the show-distant quarters (far_quarter;
-    a bumper clip's last quarter counts as "begin" and its first as "end").
-    One scoring rescue_thresh or more completes a break whose other cue is a
-    strong whole-clip match: within max_break of it, at least min_gap long, not
-    reaching past the neighbouring bumper, strongest first. A partial alone never
-    cuts.
+    matches: {kind: [Match]} of whole clips, for the configured kinds. Only
+    those scoring thresh or more count.
+    partials: {"begin"/"end": [Match]} of the show-distant quarters
+    (far_quarter; a bumper clip's last quarter counts as "begin" and its first
+    as "end"). One scoring rescue_thresh or more completes a break whose other
+    cue is a strong whole-clip match: within max_break of it, at least min_gap
+    long, not reaching past the neighbouring bumper, strongest first. A partial
+    alone never cuts.
 
     The head and tail are decided first. Begin and end matches (and quarters) in
-    the head cut or within clear_zone seconds after it (or after the file's start,
-    if there is no head cut), or within clear_zone seconds before the tail cut or
-    in it (or before the file's end), are ignored: some shows' intro and outro
-    bumpers hold the same sting as their breaks.
+    the head cut or within clear_zone seconds after it (or after the file's
+    start, if there is no head cut), or within clear_zone seconds before the
+    tail cut or in it (or before the file's end), are ignored: some shows' intro
+    and outro bumpers hold the same sting as their breaks.
 
-    The rest are grouped into bumpers (see bumpers()). Bumpers less than min_gap seconds from another are dropped. Then,
-    in order: outside a break, a bumper that can begin one does; inside, the next
-    bumper that can end it does, if the break is no longer than max_break. A begin
-    inside a break replaces the open one; a break that would run too long is left
-    in, and a bumper clip's bumper starts the next one. That resyncs after a missed
-    bumper. A bumper left without a partner may still be rescued: a begin by an end
-    quarter after it, an end by a begin quarter before it, and a bumper clip's
-    bumper by either, in that order. The last bumper still open, if it can begin a
-    break and there is no tail cut, runs to the end of the file when that is no
-    more than max_tail seconds (tried after an end quarter, before a begin one).
+    The rest are grouped into bumpers (see bumpers()). Bumpers less than min_gap
+    seconds from another are dropped. Then, in order: outside a break, a bumper
+    that can begin one does; inside, the next bumper that can end it does, if
+    the break is no longer than max_break. A begin inside a break replaces the
+    open one; a break that would run too long is left in, and a bumper clip's
+    bumper starts the next one. That resyncs after a missed bumper. A bumper
+    left without a partner may still be rescued: a begin by an end quarter after
+    it, an end by a begin quarter before it, and a bumper clip's bumper by
+    either, in that order. The last bumper still open, if it can begin a break
+    and there is no tail cut, runs to the end of the file when that is no more
+    than max_tail seconds (tried after an end quarter, before a begin one).
 
     A limit of None (no such cue configured) allows nothing: that cut is left in.
 
@@ -213,7 +215,8 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
         notes.append(f"dropped {len(crowded)} {what} event(s) less than {min_gap:g} s from another")
     events = [b for i, b in enumerate(found) if i not in crowded]
 
-    # The bumper that opened the current break: its index into events, and its begin match.
+    # The bumper that opened the current break: its index into events, and its
+    # begin match.
     pending: tuple[int, Match] | None = None
     lonely: list[int] = []  # indexes into events of bumpers that found no partner
     for i, b in enumerate(events):
@@ -302,7 +305,8 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
 
 
 def within(value: float, limit: float | None) -> bool:
-    """Whether value is at most limit. Never with no limit: that cut is not configured."""
+    """Whether value is at most limit. Never with no limit: that cut is not
+    configured."""
     return limit is not None and value <= limit
 
 
@@ -320,7 +324,8 @@ def keep_segments(cuts: Iterable[Cut], duration: float) -> list[tuple[float, flo
 
 
 def cut_points_in_output(cuts: Iterable[Cut]) -> list[float]:
-    """Where each cut joins in the cut file: its start less everything removed before it."""
+    """Where each cut joins in the cut file: its start less everything removed
+    before it."""
     removed = 0.0
     out: list[float] = []
     for c in cuts:

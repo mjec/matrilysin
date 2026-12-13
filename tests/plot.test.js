@@ -1,4 +1,5 @@
-// Unit tests for the pure logic in ../src/matrilysin/plot.js, the interactive page's script.
+// Unit tests for the pure logic in ../src/matrilysin/plot.js, the interactive
+// page's script.
 // Run: node --test tests/plot.test.js
 // (test_plot_js.py runs this from the usual unittest command.)
 "use strict";
@@ -42,16 +43,25 @@ test("reduceMax is NaN past the end of the data", () => {
 
 test("findPeaks keeps the strongest peak in each spacing window, in time order", () => {
   const ys = new Float32Array(100);
-  ys[10] = 0.9; ys[11] = 0.95; ys[12] = 0.9; // one bumper and its beat-shifted echoes
+  ys[10] = 0.9;
+  ys[11] = 0.95;
+  ys[12] = 0.9; // one bumper and its beat-shifted echoes
   ys[60] = 0.85;
   ys[80] = 0.5; // below thresh
   const peaks = C.findPeaks(ys, 1, 0.8, 10);
-  assert.deepEqual(peaks.map((p) => [p.t, Math.round(p.score * 100) / 100]), [[11, 0.95], [60, 0.85]]);
+  assert.deepEqual(
+    peaks.map((p) => [p.t, Math.round(p.score * 100) / 100]),
+    [
+      [11, 0.95],
+      [60, 0.85],
+    ],
+  );
 });
 
 test("bestBelow ignores a peak's own shoulders", () => {
   const ys = new Float32Array(100);
-  ys[10] = 0.95; ys[12] = 0.6; // shoulder, within spacing of the peak
+  ys[10] = 0.95;
+  ys[12] = 0.6; // shoulder, within spacing of the peak
   ys[50] = 0.4;
   const peaks = C.findPeaks(ys, 1, 0.8, 10);
   near(C.bestBelow(ys, 1, 0.8, peaks, 10), 0.4, 1e-6);

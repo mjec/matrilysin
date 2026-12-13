@@ -336,8 +336,8 @@ def step_download(paths: Paths, eps: Iterable[Episode]) -> None:
 
 
 def load_needles(show: Show) -> tuple[dict[str, Audio], dict[str, list[Audio]]]:
-    """Each cue clip by kind, and the far quarters of the begin and end clips (and the bumper clip) by
-    the edge they find."""
+    """Each cue clip by kind, and the far quarters of the begin and end clips (and
+    the bumper clip) by the edge they find."""
     needles: dict[str, Audio] = {k: decode(p) for k, p in show.cues.items()}
     quarters = {
         k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles] for k in ("begin", "end")

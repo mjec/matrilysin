@@ -13,10 +13,22 @@
  * @property {number} bucket_s seconds per score
  * @property {number} thresh
  * @property {number} duration seconds
- * @property {{label: string, colour: string, spacing_s: number, scores: string}[]} series scores as base64 bytes
+ * @property {PayloadSeries[]} series
+ */
+/**
+ * @typedef {object} PayloadSeries
+ * @property {string} label
+ * @property {string} colour
+ * @property {number} spacing_s seconds: the page keeps one peak per this many
+ * @property {string} scores base64 bytes, score * 255
  */
 /** @typedef {{t0: number, t1: number}} View seconds shown, t0 < t1 */
-/** @typedef {{i: number, t: number, score: number}} Peak i is the bucket, t its time in seconds */
+/**
+ * @typedef {object} Peak
+ * @property {number} i the bucket
+ * @property {number} t the bucket's time, in seconds
+ * @property {number} score
+ */
 
 const CuePlot = (() => {
   // ------------------------------------------------------------ pure logic
@@ -235,8 +247,17 @@ const CuePlot = (() => {
   }
 
   const api = {
-    decodeScores, reduceMax, findPeaks, bestBelow, niceStep, fmtTime,
-    normaliseView, zoomAround, panBy, formatHash, parseHash,
+    decodeScores,
+    reduceMax,
+    findPeaks,
+    bestBelow,
+    niceStep,
+    fmtTime,
+    normaliseView,
+    zoomAround,
+    panBy,
+    formatHash,
+    parseHash,
   };
 
   // ------------------------------------------------------------ the page
@@ -280,9 +301,13 @@ const CuePlot = (() => {
    */
   /** @typedef {{x: number, y: number}} Point css pixels in a canvas */
   /** @typedef {{w: number, h: number}} Box css pixels */
+  /** @typedef {{mode: "left", start: View}} LeftDrag */
+  /** @typedef {{mode: "right", start: View}} RightDrag */
+  /** @typedef {{mode: "pan", offset: number, start: View}} PanDrag */
   /**
-   * @typedef {{mode: "left", start: View} | {mode: "right", start: View} | {mode: "pan", offset: number, start: View}} OverDrag
-   * a drag in the overview strip: of the window's left or right edge, or of the whole window
+   * A drag in the overview strip: of the window's left or right edge, or of the
+   * whole window.
+   * @typedef {LeftDrag | RightDrag | PanDrag} OverDrag
    */
 
   /**
@@ -302,8 +327,15 @@ const CuePlot = (() => {
     const MIN_SPAN = Math.min(D, Math.max(1, 20 * B));
     /** @type {Series[]} */
     const series = data.series.map((s) => ({
-      label: s.label, colour: s.colour, spacing: s.spacing_s,
-      ys: decodeScores(s.scores), visible: true, peaks: [], best: 0, px: null, overview: null,
+      label: s.label,
+      colour: s.colour,
+      spacing: s.spacing_s,
+      ys: decodeScores(s.scores),
+      visible: true,
+      peaks: [],
+      best: 0,
+      px: null,
+      overview: null,
     }));
 
     /**
@@ -728,8 +760,15 @@ const CuePlot = (() => {
       const step = span() < 120 ? 0.05 : 1;
       tip.replaceChildren(el("div", { className: "tip-time", textContent: fmtTime(tOf(p.x), step) }));
       for (const r of rows) {
-        tip.append(el("div", { className: "tip-row" }, swatch(r.s.colour),
-          el("span", { textContent: r.s.label }), el("b", { textContent: r.v.toFixed(2) })));
+        tip.append(
+          el(
+            "div",
+            { className: "tip-row" },
+            swatch(r.s.colour),
+            el("span", { textContent: r.s.label }),
+            el("b", { textContent: r.v.toFixed(2) }),
+          ),
+        );
       }
       tip.hidden = false;
       const rect = main.getBoundingClientRect();
@@ -752,8 +791,13 @@ const CuePlot = (() => {
       const box = byId("toggles", HTMLElement);
       series.forEach((s, si) => {
         const box1 = el("input", { type: "checkbox", checked: true });
-        const label = el("label", { title: "alt-click to show only this one" }, box1, swatch(s.colour),
-          el("span", { textContent: s.label }));
+        const label = el(
+          "label",
+          { title: "alt-click to show only this one" },
+          box1,
+          swatch(s.colour),
+          el("span", { textContent: s.label }),
+        );
         box1.addEventListener("change", () => {
           setVisible(si, box1.checked);
         });
@@ -809,21 +853,25 @@ const CuePlot = (() => {
       redraw();
     });
     main.addEventListener("dblclick", reset);
-    main.addEventListener("wheel", (e) => {
-      e.preventDefault();
-      const p = local(main, e);
-      const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? mainBox.h : 1;
-      const dx = e.deltaX * unit;
-      const dy = e.deltaY * unit;
-      const now = performance.now();
-      const record = now - st.lastWheelRecord > 600; // one history entry per burst of wheel
-      st.lastWheelRecord = now;
-      if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
-        setView(panBy(st.view, ((e.shiftKey ? dy || dx : dx) / pw()) * span(), D), record);
-      } else {
-        setView(zoomAround(st.view, tOf(p.x), Math.exp(dy * 0.0015), D, MIN_SPAN), record);
-      }
-    }, { passive: false });
+    main.addEventListener(
+      "wheel",
+      (e) => {
+        e.preventDefault();
+        const p = local(main, e);
+        const unit = e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? mainBox.h : 1;
+        const dx = e.deltaX * unit;
+        const dy = e.deltaY * unit;
+        const now = performance.now();
+        const record = now - st.lastWheelRecord > 600; // one history entry per burst of wheel
+        st.lastWheelRecord = now;
+        if (e.shiftKey || Math.abs(dx) > Math.abs(dy)) {
+          setView(panBy(st.view, ((e.shiftKey ? dy || dx : dx) / pw()) * span(), D), record);
+        } else {
+          setView(zoomAround(st.view, tOf(p.x), Math.exp(dy * 0.0015), D, MIN_SPAN), record);
+        }
+      },
+      { passive: false },
+    );
 
     /** @type {OverDrag | null} */
     let overDrag = null;
@@ -849,12 +897,14 @@ const CuePlot = (() => {
       if (!overDrag) {
         const a = oxOf(st.view.t0);
         const b = oxOf(st.view.t1);
-        over.style.cursor = Math.abs(x - a) <= 6 || Math.abs(x - b) <= 6 ? "ew-resize"
-          : x > a && x < b ? "grab" : "pointer";
+        over.style.cursor =
+          Math.abs(x - a) <= 6 || Math.abs(x - b) <= 6 ? "ew-resize" : x > a && x < b ? "grab" : "pointer";
         return;
       }
-      if (overDrag.mode === "left") st.view = normaliseView(Math.min(t, st.view.t1 - MIN_SPAN), st.view.t1, D, MIN_SPAN);
-      else if (overDrag.mode === "right") st.view = normaliseView(st.view.t0, Math.max(t, st.view.t0 + MIN_SPAN), D, MIN_SPAN);
+      if (overDrag.mode === "left")
+        st.view = normaliseView(Math.min(t, st.view.t1 - MIN_SPAN), st.view.t1, D, MIN_SPAN);
+      else if (overDrag.mode === "right")
+        st.view = normaliseView(st.view.t0, Math.max(t, st.view.t0 + MIN_SPAN), D, MIN_SPAN);
       else st.view = normaliseView(t - overDrag.offset, t - overDrag.offset + span(), D, span());
       redraw();
     });

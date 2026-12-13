@@ -134,7 +134,8 @@ class PlanCutsTest(unittest.TestCase):
         self.assertRegex(notes[0], r"end at 18:09 has no begin")
 
     def test_no_rescue_across_another_strong_cue(self) -> None:
-        # the candidate sits inside the earlier break; the window starts at that break's end
+        # the candidate sits inside the earlier break; the window starts at that
+        # break's end
         cuts, notes = self.plan(
             begin=[m(100, 104)], end=[m(300, 302), m(380, 382)], partials={"begin": [m(250, 251, 1.0)]}
         )
@@ -224,7 +225,8 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(notes, ["bumper at 47:30 has no partner; left in"])
 
     def test_a_missing_limit_cuts_nothing(self) -> None:
-        # load_shows requires each configured cue's limit; should one slip through, leave the audio in
+        # load_shows requires each configured cue's limit; should one slip
+        # through, leave the audio in
         limits: dict[str, Any] = {**self.LIMITS, "max_head": None, "max_break": None}
         cuts, _ = plan.plan_cuts(
             {"head": [m(60, 63)], "begin": [m(100, 104)], "end": [m(300, 302)]}, {"end": [m(280, 281)]}, 3000, **limits
