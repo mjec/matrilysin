@@ -1,7 +1,7 @@
 """Trial cue-bounded ad removal across a sample of episodes per show.
 
 A do-nothing script: it walks you through each step and automates the dull ones.
-For each show in shows.toml it:
+For each show in config.toml it:
 
   1. picks a sample of episodes spread over the last year and records the pick,
      so a re-run tests the same episodes;
@@ -45,10 +45,10 @@ from typing import Any
 from matrilysin import plan
 from matrilysin.audio import decode, write_cut, write_snippet
 from matrilysin.breaks import find_breaks, load_needles
+from matrilysin.config import CONFIG_TOML_EXAMPLE, Show, find_config, load_config, without_excluded
 from matrilysin.feed import Episode, episode_filename, parse_feed
 from matrilysin.net import download, fetch_feed
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments
-from matrilysin.shows import SHOWS_TOML_EXAMPLE, Show, load_shows, without_excluded
 
 RESULT_FORMAT = 7
 DEFAULT_WINDOW_DAYS = 365
@@ -386,11 +386,11 @@ def write_summary(workdir: str, shows: Iterable[Show]) -> None:
 def preflight(workdir: str) -> str:
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not on PATH: matching and cutting need it.")
-    toml = os.path.join(workdir, "shows.toml")
+    toml = find_config(workdir)
     if not os.path.exists(toml):
         os.makedirs(workdir, exist_ok=True)
         with open(toml, "w") as f:
-            f.write(SHOWS_TOML_EXAMPLE)
+            f.write(CONFIG_TOML_EXAMPLE)
         sys.exit(f"Wrote an example {toml}: fill in your shows, then run this again.")
     return toml
 
@@ -404,7 +404,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument(
         "--workdir",
         default=os.path.expanduser("~/cue-trial"),
-        help="where shows.toml, audio and results live (default: %(default)s)",
+        help="where config.toml, audio and results live (default: %(default)s)",
     )
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
     ap.add_argument("--rerun", action="store_true", help="match every episode again, discarding verdicts")
@@ -412,12 +412,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
     workdir = os.path.abspath(args.workdir)
     try:
-        shows = load_shows(preflight(workdir))
+        shows = load_config(preflight(workdir)).shows
     except ValueError as e:
         sys.exit(str(e))
     unknown = set(args.show or []) - set(shows)
     if unknown:
-        sys.exit(f"Not in shows.toml: {', '.join(sorted(unknown))}")
+        sys.exit(f"Not in config.toml: {', '.join(sorted(unknown))}")
     selected = [s for s in shows.values() if not args.show or s.name in args.show]
 
     try:

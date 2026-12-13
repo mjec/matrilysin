@@ -30,8 +30,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
   audio, to decode, and to stream-copy cuts.
 - `breaks.py`: one episode's breaks: decode the cue clips once, then match
   them against an episode's samples and plan its cuts. No files.
-- `shows.py`: shows.toml, the per-show config: loading, validation, defaults
-  and the exclude filter.
+- `config.py`: config.toml: the shows under `[shows.NAME]` and the settings
+  they share under `[defaults]`: loading, validation and the exclude filter.
 - `cli.py`: the `matrilysin` command, which hands each subcommand its
   arguments. Each subcommand's module has `main(argv)` and its own argparse
   parser.

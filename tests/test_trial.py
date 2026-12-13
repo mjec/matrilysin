@@ -1,11 +1,14 @@
-"""Tests for trial's episode picking.
+"""Tests for trial's episode picking and preflight.
 
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
 import datetime
+import os
+import tempfile
 import unittest
+from unittest import mock
 
 from matrilysin import feed
 from matrilysin import trial as c
@@ -37,3 +40,23 @@ class PickSpreadTest(unittest.TestCase):
     def test_n_of_one_is_the_newest(self) -> None:
         eps = [ep(d) for d in (30, 20, 10)]
         self.assertEqual([e.guid for e in c.pick_spread(eps, n=1, window_days=365)], ["g30"])
+
+
+class PreflightTest(unittest.TestCase):
+    def setUp(self) -> None:
+        patcher = mock.patch.object(c.shutil, "which", return_value="/usr/bin/ffmpeg")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.workdir = tempfile.mkdtemp()
+
+    def test_a_first_run_writes_the_example_config(self) -> None:
+        with self.assertRaisesRegex(SystemExit, "config.toml"):
+            c.preflight(self.workdir)
+        self.assertTrue(os.path.exists(os.path.join(self.workdir, "config.toml")))
+
+    def test_a_leftover_shows_toml_is_not_taken_for_a_first_run(self) -> None:
+        with open(os.path.join(self.workdir, "shows.toml"), "w") as f:
+            f.write('[bb]\nfeed = "f"\n')
+        with self.assertRaisesRegex(ValueError, "shows.toml"):
+            c.preflight(self.workdir)
+        self.assertFalse(os.path.exists(os.path.join(self.workdir, "config.toml")))

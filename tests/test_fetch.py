@@ -21,7 +21,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from matrilysin import audio, breaks, feed, fetch, net, shows
+from matrilysin import audio, breaks, config, feed, fetch, net
 from matrilysin.plan import Cut
 
 UTC = datetime.UTC
@@ -34,8 +34,8 @@ def ep(day: int, title: str = "t") -> feed.Episode:
     )
 
 
-def show(**changes: Any) -> shows.Show:
-    base = shows.Show(
+def show(**changes: Any) -> config.Show:
+    base = config.Show(
         name="bb",
         feed="https://upstream.example/rss",
         cues={"tail": "t.wav"},
@@ -237,7 +237,7 @@ class RunShowTest(unittest.TestCase):
         with open(src, "rb") as f, open(dest, "wb") as g:
             g.write(b"cut " + repr(keep).encode() + b" of " + f.read())
 
-    def run_show(self, s: shows.Show | None = None) -> SavedState:
+    def run_show(self, s: config.Show | None = None) -> SavedState:
         fetch.run_show(s or show(start=3), self.workdir, self.out, "https://ours.example/")
         with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
             return json.load(f)["episodes"]
@@ -410,11 +410,11 @@ class RunShowTest(unittest.TestCase):
 class MainTest(unittest.TestCase):
     def test_a_failing_show_does_not_stop_the_others(self) -> None:
         workdir = tempfile.mkdtemp()
-        with open(os.path.join(workdir, "shows.toml"), "w") as f:
+        with open(os.path.join(workdir, "config.toml"), "w") as f:
             for name in ("a", "b"):
-                f.write(f'[{name}]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+                f.write(f'[shows.{name}]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
 
-        def run_show(s: shows.Show, *_: object) -> None:
+        def run_show(s: config.Show, *_: object) -> None:
             if s.name == "a":
                 raise ValueError("boom")
 
@@ -462,12 +462,12 @@ class SelfTestTest(unittest.TestCase):
     def test_shows_toml_must_load(self) -> None:
         ok, detail = fetch.check_shows(tempfile.mkdtemp())
         self.assertFalse(ok)
-        self.assertIn("shows.toml", detail)
+        self.assertIn("config.toml", detail)
 
     def test_every_shows_cue_clips_must_decode(self) -> None:
         workdir = tempfile.mkdtemp()
-        with open(os.path.join(workdir, "shows.toml"), "w") as f:
-            f.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        with open(os.path.join(workdir, "config.toml"), "w") as f:
+            f.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
         with mock.patch.object(fetch, "load_needles", side_effect=RuntimeError("decode: no such file")):
             ok, detail = fetch.check_shows(workdir)
         self.assertFalse(ok)

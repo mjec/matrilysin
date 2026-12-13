@@ -1,0 +1,214 @@
+"""Tests for config.toml: loading, validation, defaults and the exclude filter.
+
+Run from the repository root:
+    uv run python -m unittest discover -s tests -v
+"""
+
+import datetime
+import os
+import tempfile
+import unittest
+
+from matrilysin import config, feed, match
+
+UTC = datetime.UTC
+
+
+def ep(day: int, title: str = "t", guid: str | None = None) -> feed.Episode:
+    published = datetime.datetime(2026, 1, 1, tzinfo=UTC) + datetime.timedelta(days=day)
+    return feed.Episode(
+        guid=guid or f"g{day}",
+        title=title,
+        published=published.isoformat(),
+        url=f"https://cdn.example/{day}.mp3",
+    )
+
+
+class LoadConfigTest(unittest.TestCase):
+    def write(self, text: str) -> tuple[str, str]:
+        d = tempfile.mkdtemp()
+        p = os.path.join(d, "config.toml")
+        with open(p, "w") as f:
+            f.write(text)
+        return d, p
+
+    def test_paths_resolve_against_the_workdir_and_defaults_fill_in(self) -> None:
+        d, p = self.write(
+            '[shows.money-stuff]\nfeed = "https://f.example/rss"\n'
+            'begin = "cues/b.wav"\nend = "cues/e.wav"\nmax_break = 240\n'
+            'tail = "cues/t.wav"\nmax_tail = 180\n'
+        )
+        s = config.load_config(p).shows["money-stuff"]
+        self.assertEqual(
+            s.cues,
+            {
+                "begin": os.path.join(d, "cues/b.wav"),
+                "end": os.path.join(d, "cues/e.wav"),
+                "tail": os.path.join(d, "cues/t.wav"),
+            },
+        )
+        self.assertEqual((s.max_head, s.max_break, s.max_tail), (None, 240, 180))
+        self.assertEqual(s.thresh, match.DEFAULT_THRESH)
+        self.assertEqual(s.rescue_thresh, config.DEFAULT_RESCUE_THRESH)
+        self.assertEqual(s.min_gap, config.DEFAULT_MIN_GAP)
+        self.assertEqual(s.clear_zone, config.DEFAULT_CLEAR_ZONE)
+        self.assertEqual(s.episodes, config.DEFAULT_EPISODES)
+
+    def test_exclude_drops_episodes_whose_title_matches_anywhere_ignoring_case(self) -> None:
+        _, p = self.write(
+            '[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nexclude = "could happen here|^best of"\n'
+        )
+        s = config.load_config(p).shows["bb"]
+        eps = [
+            ep(1, "Part One: Galton"),
+            ep(2, "IT COULD HAPPEN HERE Weekly 212"),
+            ep(3, "Best Of: Sylvia"),
+            ep(4, "The best of times"),
+        ]
+        self.assertEqual([e.title for e in config.without_excluded(s, eps)], ["Part One: Galton", "The best of times"])
+
+    def test_without_exclude_every_episode_stays(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = config.load_config(p).shows["bb"]
+        self.assertIsNone(s.exclude)
+        self.assertEqual(config.without_excluded(s, [ep(1), ep(2)]), [ep(1), ep(2)])
+
+    def test_exclude_must_be_a_valid_regex(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nexclude = "part (one"\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*exclude 'part \(one' is not a valid regex"):
+            config.load_config(p)
+
+    def test_a_cue_needs_its_limit(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\nhead = "h.wav"\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'head' needs 'max_head'"):
+            config.load_config(p)
+
+    def test_bumper_is_one_clip_for_both_edges_of_a_break(self) -> None:
+        d, p = self.write('[shows.bb]\nfeed = "f"\nbumper = "s.wav"\nmax_break = 300\n')
+        self.assertEqual(config.load_config(p).shows["bb"].cues, {"bumper": os.path.join(d, "s.wav")})
+
+    def test_bumper_needs_max_break(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\nbumper = "s.wav"\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'bumper' needs 'max_break'"):
+            config.load_config(p)
+
+    def test_a_bumper_clip_can_have_a_begin_or_end_clip_alongside(self) -> None:
+        _, p = self.write(
+            '[shows.bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\nmax_tail = 420\n'
+        )
+        s = config.load_config(p).shows["bb"]
+        self.assertEqual(set(s.cues), {"bumper", "begin"})
+        self.assertEqual(s.max_tail, 420)
+
+    def test_begin_and_end_come_together(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\nbegin = "b.wav"\nmax_break = 1\n')
+        with self.assertRaisesRegex(
+            ValueError, r"\[shows\.bb\].*'begin' and 'end' go together, unless there is a 'bumper'"
+        ):
+            config.load_config(p)
+
+    def test_at_least_one_cue(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*at least one cue"):
+            config.load_config(p)
+
+    def test_missing_feed_names_the_show(self) -> None:
+        _, p = self.write('[shows.bb]\ntail = "t.wav"\nmax_tail = 1\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'feed'"):
+            config.load_config(p)
+
+    def test_thresholds_must_be_between_zero_and_one(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nrescue_thresh = 1.5\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*rescue_thresh 1.5 must be above 0 and at most 1"):
+            config.load_config(p)
+
+    def test_without_keep_everything_is_kept_and_a_first_run_starts_small(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = config.load_config(p).shows["bb"]
+        self.assertIsNone(s.keep)
+        self.assertEqual(s.start, config.DEFAULT_START)
+
+    def test_start_defaults_to_keep(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nkeep = 10\n')
+        s = config.load_config(p).shows["bb"]
+        self.assertEqual((s.keep, s.start), (10, 10))
+
+    def test_start_can_be_set(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nkeep = 10\nstart = 2\n')
+        s = config.load_config(p).shows["bb"]
+        self.assertEqual((s.keep, s.start), (10, 2))
+
+    def test_keep_and_start_must_be_positive_whole_numbers(self) -> None:
+        for line in ("keep = 0", "start = -1", "keep = 2.5", 'start = "3"', "keep = true"):
+            with self.subTest(line):
+                _, p = self.write(f'[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n{line}\n')
+                with self.assertRaisesRegex(
+                    ValueError, r"\[shows\.bb\]: (keep|start) .* must be a whole number above 0"
+                ):
+                    config.load_config(p)
+
+    def test_unknown_key_is_an_error(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nthreshold = 0.5\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'threshold'"):
+            config.load_config(p)
+
+    def test_show_names_must_be_safe_directory_names(self) -> None:
+        _, p = self.write('[shows."../evil"]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        with self.assertRaisesRegex(ValueError, "show name"):
+            config.load_config(p)
+
+    def test_defaults_fill_in_and_a_show_overrides_them(self) -> None:
+        _, p = self.write(
+            "[defaults]\nthresh = 0.7\nmin_gap = 20\nmax_tail = 60\n"
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\nthresh = 0.9\n'
+            '[shows.b]\nfeed = "f"\ntail = "t.wav"\n'
+        )
+        loaded = config.load_config(p).shows
+        self.assertEqual((loaded["a"].thresh, loaded["a"].min_gap, loaded["a"].max_tail), (0.9, 20, 60))
+        self.assertEqual((loaded["b"].thresh, loaded["b"].min_gap), (0.7, 20))
+
+    def test_a_bad_default_names_defaults(self) -> None:
+        _, p = self.write('[defaults]\nthresh = 1.5\n[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        with self.assertRaisesRegex(ValueError, r"\[defaults\]: thresh 1.5 must be above 0"):
+            config.load_config(p)
+
+    def test_defaults_hold_only_what_shows_share(self) -> None:
+        # A feed or a cue clip belongs to one show.
+        for key in ("feed", "tail", "threshold"):
+            with self.subTest(key):
+                _, p = self.write(f'[defaults]\n{key} = "x"\n')
+                with self.assertRaisesRegex(ValueError, rf"\[defaults\].*'{key}'"):
+                    config.load_config(p)
+
+    def test_unknown_tables_are_an_error_and_a_bare_show_says_where_it_goes(self) -> None:
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        with self.assertRaisesRegex(ValueError, r"'bb'.*\[shows\.bb\]"):
+            config.load_config(p)
+
+    def test_no_shows_is_fine(self) -> None:
+        _, p = self.write("[defaults]\nthresh = 0.8\n")
+        self.assertEqual(config.load_config(p).shows, {})
+
+    def test_the_example_loads(self) -> None:
+        _, p = self.write(config.CONFIG_TOML_EXAMPLE)
+        self.assertEqual(list(config.load_config(p).shows), ["money-stuff"])
+
+
+class FindConfigTest(unittest.TestCase):
+    def test_config_toml_in_the_workdir(self) -> None:
+        d = tempfile.mkdtemp()
+        self.assertEqual(config.find_config(d), os.path.join(d, "config.toml"))
+
+    def test_a_leftover_shows_toml_says_how_to_move(self) -> None:
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "shows.toml"), "w") as f:
+            f.write('[bb]\nfeed = "f"\n')
+        with self.assertRaisesRegex(ValueError, r"shows\.toml.*config\.toml.*\[shows\.NAME\]"):
+            config.find_config(d)
+        with open(os.path.join(d, "config.toml"), "w") as f:
+            f.write("")
+        self.assertEqual(config.find_config(d), os.path.join(d, "config.toml"))
+
+
+if __name__ == "__main__":
+    unittest.main()

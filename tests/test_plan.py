@@ -225,7 +225,7 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(notes, ["bumper at 47:30 has no partner; left in"])
 
     def test_a_missing_limit_cuts_nothing(self) -> None:
-        # load_shows requires each configured cue's limit; should one slip
+        # load_config requires each configured cue's limit; should one slip
         # through, leave the audio in
         limits: dict[str, Any] = {**self.LIMITS, "max_head": None, "max_break": None}
         cuts, _ = plan.plan_cuts(

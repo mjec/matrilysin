@@ -8,13 +8,13 @@ import unittest
 
 import numpy as np
 
-from matrilysin import breaks, match, shows
+from matrilysin import breaks, config, match
 from matrilysin.plan import Cut
 
 RATE = 1000
 
 
-SHOW = shows.Show(
+SHOW = config.Show(
     name="s",
     feed="https://f.example/rss",
     cues={},  # find_breaks is given the clips, never reads them

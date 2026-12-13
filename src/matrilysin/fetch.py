@@ -1,6 +1,6 @@
 """Cut each show's new episodes and write the feeds to serve in place of upstream.
 
-One pass, then exit: run it on a timer. For each show in shows.toml it fetches
+One pass, then exit: run it on a timer. For each show in config.toml it fetches
 the feed, then for each episode it hasn't seen before:
 
   - downloads it, finds its breaks, and writes the cut file under --out;
@@ -32,7 +32,7 @@ object per line on stdout.
 
 --self-test checks, without touching the network, that this machine can run
 it: ffprobe and ffmpeg probe, decode and cut, Python's Expat has the fixes feed
-parsing relies on, shows.toml loads and its cue clips decode, and --out is
+parsing relies on, config.toml loads and its cue clips decode, and --out is
 writable. It logs each check and exits 1 if any fails.
 
     uv run matrilysin fetch --workdir ~/shows --out /srv/feeds \\
@@ -60,6 +60,7 @@ from xml.parsers import expat
 
 from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
+from matrilysin.config import Show, find_config, load_config, without_excluded
 from matrilysin.feed import (
     Episode,
     Served,
@@ -71,7 +72,6 @@ from matrilysin.feed import (
 from matrilysin.match import RATE
 from matrilysin.net import DownloadError, UnfetchableError, download, fetch_feed
 from matrilysin.plan import keep_segments
-from matrilysin.shows import Show, load_shows, without_excluded
 
 STATE_FORMAT = 1
 MAX_LOG_LINE = 1024  # bytes, with the newline: AGENTS.md's limit
@@ -445,14 +445,14 @@ def check_expat(version: tuple[int, int, int] = expat.version_info) -> Check:
 
 def check_shows(workdir: str) -> Check:
     try:
-        shows = load_shows(os.path.join(workdir, "shows.toml"))
+        shows = load_config(find_config(workdir)).shows
         for show in shows.values():
             try:
                 load_needles(show)
             except RuntimeError as err:
                 return False, f"[{show.name}] cue clips: {err}"
     except (OSError, ValueError) as err:
-        return False, f"shows.toml: {err}"
+        return False, f"config.toml: {err}"
     return True, f"{len(shows)} show(s), cue clips decode"
 
 
@@ -482,7 +482,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         prog="matrilysin fetch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--workdir", required=True, help="where shows.toml, the cue clips and private state live")
+    ap.add_argument("--workdir", required=True, help="where config.toml, the cue clips and private state live")
     ap.add_argument("--out", required=True, help="the served directory: SHOW/feed.xml and SHOW/FILE")
     ap.add_argument("--base-url", required=True, help="the URL --out is served at")
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
@@ -493,12 +493,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.self_test:
         sys.exit(0 if self_test(workdir, os.path.abspath(args.out)) else 1)
     try:
-        shows = load_shows(os.path.join(workdir, "shows.toml"))
+        shows = load_config(find_config(workdir)).shows
     except (OSError, ValueError) as err:
         sys.exit(str(err))
     unknown = set(args.show or []) - set(shows)
     if unknown:
-        sys.exit(f"Not in shows.toml: {', '.join(sorted(unknown))}")
+        sys.exit(f"Not in config.toml: {', '.join(sorted(unknown))}")
     failed = False
     for show in shows.values():
         if not args.show or show.name in args.show:

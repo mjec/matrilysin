@@ -52,8 +52,8 @@ class FetchSmokeTest(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.upstream_url = f"http://127.0.0.1:{server.server_address[1]}"
-        with open(os.path.join(self.workdir, "shows.toml"), "w") as f:
-            f.write(f'[t]\nfeed = "{pathlib.Path(self.upstream, "feed.xml").as_uri()}"\n')
+        with open(os.path.join(self.workdir, "config.toml"), "w") as f:
+            f.write(f'[shows.t]\nfeed = "{pathlib.Path(self.upstream, "feed.xml").as_uri()}"\n')
             f.write('tail = "cues/tail.wav"\nmax_tail = 30\n')
 
     def test_the_self_test_passes(self) -> None:

@@ -5,9 +5,9 @@ import dataclasses
 from collections.abc import Mapping
 
 from matrilysin.audio import decode
+from matrilysin.config import Show
 from matrilysin.match import RATE, Audio, Match, far_quarter, find_cue
 from matrilysin.plan import Cut, plan_cuts
-from matrilysin.shows import Show
 
 
 @dataclasses.dataclass(frozen=True)
