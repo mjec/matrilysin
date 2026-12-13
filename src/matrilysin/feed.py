@@ -115,6 +115,9 @@ def check_untrusted(xml_bytes: bytes) -> None:
     and which Expat Python uses depends on how it was built. Feeds need no
     entities, so refuse any internal DTD subset, where they would be declared.
     A bare DOCTYPE, as in RSS 0.91, is fine: Expat doesn't fetch external DTDs.
+
+    It reads up to the root element, since a DTD comes before it, and refuses
+    a prolog it can't read rather than trust ElementTree to refuse it too.
     """
     if len(xml_bytes) > MAX_FEED_BYTES:
         raise ValueError(f"feed is {len(xml_bytes)} bytes, larger than the {MAX_FEED_BYTES} allowed")
@@ -133,8 +136,8 @@ def check_untrusted(xml_bytes: bytes) -> None:
         parser.Parse(xml_bytes, True)
     except RootReached:
         pass
-    except expat.ExpatError:
-        pass  # malformed: ElementTree reports it in its own words
+    except (expat.ExpatError, LookupError) as err:  # LookupError: an encoding Python doesn't know
+        raise ValueError(f"feed is not well-formed XML before its root element: {err}") from None
 
 
 def parse_feed(xml_bytes: bytes, now: datetime.datetime | None = None) -> list[Episode]:

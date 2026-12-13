@@ -178,6 +178,14 @@ class UntrustedXmlTest(unittest.TestCase):
             with self.subTest(parse), self.assertRaisesRegex(ValueError, "internal DTD subset"):
                 parse(LAUGHS)
 
+    def test_a_prolog_it_cannot_read_is_refused(self) -> None:
+        # Fail closed: the check reads up to the root element, where a DTD
+        # would be, and mustn't wave through a prolog it couldn't read, trusting
+        # ElementTree to refuse it too. Past the root, ElementTree reports.
+        for xml in (b"not xml", b"<!DOCTYPE rss", b"<?xml version='1.0' encoding='bogus'?><rss/>"):
+            with self.subTest(xml), self.assertRaisesRegex(ValueError, "not well-formed XML before its root"):
+                feed.check_untrusted(xml)
+
     def test_a_doctype_without_an_internal_subset_is_fine(self) -> None:
         self.assertEqual([e.title for e in feed.parse_feed(NETSCAPE)], ["Old"])
 
