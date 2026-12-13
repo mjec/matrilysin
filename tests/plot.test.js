@@ -1,10 +1,10 @@
-// Unit tests for the pure logic in ../cue_plot.js, the interactive page's script.
-// Run: node --test tests/cue_plot.test.js
-// (test_cue_plot_js.py runs this from the usual unittest command.)
+// Unit tests for the pure logic in ../src/matrilysin/plot.js, the interactive page's script.
+// Run: node --test tests/plot.test.js
+// (test_plot_js.py runs this from the usual unittest command.)
 "use strict";
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const C = require("../cue_plot.js");
+const C = require("../src/matrilysin/plot.js");
 
 /** @param {number} got @param {number} want @param {number} [eps] */
 const near = (got, want, eps = 1e-9) => {

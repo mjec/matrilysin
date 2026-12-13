@@ -1,19 +1,17 @@
-"""Tests for cue_trial's matcher, cut planning and parsing.
+"""Tests for trial's matcher, cut planning and parsing.
 
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 import datetime
 import os
-import sys
 import tempfile
 import unittest
 from typing import Any, ClassVar
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import cue_trial as c
+from matrilysin import trial as c
 
 UTC = datetime.UTC
 

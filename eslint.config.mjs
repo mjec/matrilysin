@@ -18,7 +18,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["cue_plot.js"],
+    files: ["src/matrilysin/plot.js"],
     // Runs in the page, and is require()d by the tests.
     languageOptions: { globals: { ...globals.browser, module: "readonly" } },
   },

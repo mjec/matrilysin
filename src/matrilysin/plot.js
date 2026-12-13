@@ -1,13 +1,13 @@
-// The interactive page for cue_plot.py: inlined into the HTML it writes.
+// The interactive page for plot.py: inlined into the HTML it writes.
 //
-// The top half is pure logic (no DOM), exported for tests/cue_plot.test.js. The
+// The top half is pure logic (no DOM), exported for tests/plot.test.js. The
 // bottom half, initPage, wires it to the page: a zoomable main chart, an overview
 // strip with a draggable window, a draggable threshold line, a peak list, series
 // toggles, a hover readout, and the view and threshold kept in the URL hash.
 "use strict";
 
 /**
- * The data cue_plot.py inlines as JSON.
+ * The data plot.py inlines as JSON.
  * @typedef {object} Payload
  * @property {string} title
  * @property {number} bucket_s seconds per score
@@ -24,7 +24,7 @@ const CuePlot = (() => {
   const TICK_STEPS = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
 
   /**
-   * base64 bytes (score * 255, written by cue_plot.encode_scores) to 0..1 floats.
+   * base64 bytes (score * 255, written by plot.encode_scores) to 0..1 floats.
    * @param {string} b64
    * @returns {Float32Array}
    */
@@ -243,7 +243,7 @@ const CuePlot = (() => {
 
   /**
    * The element with this id, which must be of this type: the page's markup is
-   * cue_plot.py's, so anything else is a bug.
+   * plot.py's, so anything else is a bug.
    * @template {HTMLElement} T
    * @param {string} id
    * @param {{new (): T, name: string}} type
@@ -286,7 +286,7 @@ const CuePlot = (() => {
    */
 
   /**
-   * The data cue_plot.py wrote into the page. Not validated: the same program wrote both.
+   * The data plot.py wrote into the page. Not validated: the same program wrote both.
    * @returns {Payload}
    */
   function readPayload() {

@@ -1,4 +1,4 @@
-"""Runs the JS unit tests for the interactive page (cue_plot.test.js) with Node's
+"""Runs the JS unit tests for the interactive page (plot.test.js) with Node's
 built-in test runner. Skipped where Node is not installed: Node is only needed to
 test the page, never to build or view it.
 
@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import unittest
 
-JS_TESTS = os.path.join(os.path.dirname(__file__), "cue_plot.test.js")
+JS_TESTS = os.path.join(os.path.dirname(__file__), "plot.test.js")
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")

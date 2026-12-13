@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Trial cue-bounded ad removal across a sample of episodes per show.
 
 A do-nothing script: it walks you through each step and automates the dull ones.
@@ -20,11 +19,11 @@ title, ignoring case): from the pick, and from an earlier selection.
 Every step's result is saved under the work directory, so Ctrl-C is safe and a
 re-run carries on where it stopped. At the end it writes summary.md.
 
-    uv run cue_trial.py --workdir ~/cue-trial            # everything still to do
-    uv run cue_trial.py --workdir ~/cue-trial --show bb  # one show
-    uv run cue_trial.py --workdir ~/cue-trial --rerun    # match again (new clip,
-                                                         # thresh or limit); a verdict is
-                                                         # kept if the cuts didn't change
+    uv run cue-trial --workdir ~/cue-trial            # everything still to do
+    uv run cue-trial --workdir ~/cue-trial --show bb  # one show
+    uv run cue-trial --workdir ~/cue-trial --rerun    # match again (new clip,
+                                                      # thresh or limit); a verdict is
+                                                      # kept if the cuts didn't change
 
 Cue kinds, all optional except that begin and end go together unless there is a
 bumper:
@@ -141,7 +140,7 @@ max_tail = 240
 
 # ---------------------------------------------------------------- data
 
-# Decoded audio: int16 from ffmpeg, but tests and cue_plot pass floats too.
+# Decoded audio: int16 from ffmpeg, but tests and plot pass floats too.
 Audio = npt.NDArray[np.integer[Any] | np.floating[Any]]
 # One normalised cross-correlation score per lag.
 Scores = npt.NDArray[np.float32]

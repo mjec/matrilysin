@@ -47,7 +47,7 @@ jobs:
         run: npx tsc -p .
       - name: Lint
         run: npx eslint .
-      # Run on its own, not only via test_cue_plot_js.py, which skips quietly
+      # Run on its own, not only via test_plot_js.py, which skips quietly
       # where Node is missing: here a missing Node should fail the build.
       - name: Tests
-        run: node --test tests/cue_plot.test.js
+        run: node --test tests/plot.test.js

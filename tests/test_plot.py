@@ -1,23 +1,20 @@
-"""Tests for cue_plot's bucketing, ticks, SVG and HTML building.
+"""Tests for plot's bucketing, ticks, SVG and HTML building.
 
-The page's own logic is tested in cue_plot.test.js (see test_cue_plot_js.py).
+The page's own logic is tested in plot.test.js (see test_plot_js.py).
 
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 import base64
 import json
-import os
 import re
-import sys
 import unittest
 import xml.etree.ElementTree as ET
 from typing import Any
 
 import numpy as np
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import cue_plot as p
+from matrilysin import plot as p
 
 SVG = "{http://www.w3.org/2000/svg}"
 
@@ -131,7 +128,7 @@ class BuildHtmlTest(unittest.TestCase):
     def test_is_one_page_with_the_payload_and_the_script_inlined(self) -> None:
         doc = self.build()
         self.assertTrue(doc.startswith("<!DOCTYPE html>"))
-        self.assertIn("CuePlot", doc)  # cue_plot.js, inlined
+        self.assertIn("CuePlot", doc)  # plot.js, inlined
         self.assertNotIn("<script src", doc)
         self.assertNotIn("<link", doc)
 

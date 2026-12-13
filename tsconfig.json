@@ -1,5 +1,5 @@
 {
-  // Types for plain JS: cue_plot.py inlines cue_plot.js into its page as-is, so
+  // Types for plain JS: plot.py inlines plot.js into its page as-is, so
   // there is no build. Types live in JSDoc; tsc only checks.
   "compilerOptions": {
     "allowJs": true,
@@ -15,5 +15,5 @@
     "module": "nodenext",
     "types": ["node"]
   },
-  "include": ["cue_plot.js", "tests/*.js"]
+  "include": ["src/matrilysin/plot.js", "tests/*.js"]
 }

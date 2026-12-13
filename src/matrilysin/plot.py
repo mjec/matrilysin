@@ -1,17 +1,16 @@
-#!/usr/bin/env python3
 """Plot cue match score against time for one episode, as self-contained HTML or SVG.
 
 For comparing cue clips by eye: a short clip against a long one, or a clip against
 its own quarters (--quarters adds the first and last quarter of each cue).
 
-    uv run cue_plot.py episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
+    uv run cue-plot episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
 
-Each series is the normalised cross-correlation score (see cue_trial.similarity)
+Each series is the normalised cross-correlation score (see trial.similarity)
 at every lag, reduced to the maximum per bucket so a narrow peak is never lost to
 downsampling.
 
 The HTML (the default) is one self-contained interactive page, its script inlined
-from cue_plot.js, with scores at 0.05 s resolution:
+from plot.js, with scores at 0.05 s resolution:
 
   - drag across the chart to zoom to that range; the wheel zooms around the
     cursor and shift+wheel pans; double-click or 0 resets; Backspace goes back
@@ -34,14 +33,14 @@ import shutil
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib import resources
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 from scipy import signal
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cue_trial
+from matrilysin import trial
 
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -49,9 +48,8 @@ MAX_TICKS = 24
 # Label at most one peak per series in this many seconds: a rhythmic bumper also
 # scores well a beat either side of its real position, which would bury the label.
 LABEL_SPACING_S = 10
-# Scores of any float type: cue_trial's float32, or a test's float64.
+# Scores of any float type: trial's float32, or a test's float64.
 Floats = npt.NDArray[np.floating[Any]]
-PAGE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cue_plot.js")
 
 
 @dataclass(frozen=True)
@@ -116,7 +114,7 @@ def build_svg(  # noqa: PLR0913, PLR0917
         out.append(f'<text x="{left - 6}" y="{y(v) + 4:.1f}" text-anchor="end">{v:.1f}</text>')
     for t in ticks(duration):
         out.append(f'<line x1="{x(t):.1f}" y1="{top}" x2="{x(t):.1f}" y2="{top + ph}" stroke="#eee"/>')
-        out.append(f'<text x="{x(t):.1f}" y="{top + ph + 16}" text-anchor="middle">{cue_trial.fmt_ts(t)}</text>')
+        out.append(f'<text x="{x(t):.1f}" y="{top + ph + 16}" text-anchor="middle">{trial.fmt_ts(t)}</text>')
     out.append(f'<rect x="{left}" y="{top}" width="{pw}" height="{ph}" fill="none" stroke="#999"/>')
     out.append(f'<line x1="{left}" y1="{y(thresh):.1f}" x2="{left + pw}" y2="{y(thresh):.1f}" '
                f'stroke="#c00" stroke-dasharray="6 4"/>')
@@ -129,7 +127,7 @@ def build_svg(  # noqa: PLR0913, PLR0917
         out.append(f'<polyline points="{points}" fill="none" stroke="{colour}" stroke-width="1.2"/>')
         for seconds, score in s.peaks:
             out.append(f'<text x="{x(seconds):.1f}" y="{y(score) - 4:.1f}" text-anchor="middle" '
-                       f'fill="{colour}">{cue_trial.fmt_ts(seconds)} {score:.2f}</text>')
+                       f'fill="{colour}">{trial.fmt_ts(seconds)} {score:.2f}</text>')
         out.append("</g>")
         if not legend:
             continue
@@ -221,7 +219,7 @@ drag the red line to move the threshold (t resets it) &middot; drag or resize th
 def build_html(series: Sequence[Series], bucket_s: float, thresh: float, title: str,
                duration: float | None = None) -> str:
     """One self-contained interactive page: the scores inline as JSON, and
-    cue_plot.js inline as its script."""
+    plot.js inline as its script."""
     if duration is None:
         duration = max((len(s.ys) for s in series), default=1) * bucket_s
     payload = {
@@ -234,8 +232,7 @@ def build_html(series: Sequence[Series], bucket_s: float, thresh: float, title: 
     }
     # "<\/" is still "</" to JSON, but can't close the script element early.
     data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
-    with open(PAGE_SCRIPT, encoding="utf-8") as f:
-        script = f.read()
+    script = resources.files(__package__).joinpath("plot.js").read_text(encoding="utf-8")
     return (PAGE_TEMPLATE.replace("@TITLE@", html.escape(title))
             .replace("@PAYLOAD@", data)
             .replace("@SCRIPT@", script))
@@ -249,12 +246,12 @@ def output_format(path: str) -> str:
 # ---------------------------------------------------------------- audio
 
 
-def cue_series(hay: cue_trial.Audio, label: str, needle: cue_trial.Audio, bucket_s: float, thresh: float) -> Series:
-    score = cue_trial.similarity(hay, needle)
-    spacing = max(needle.size, LABEL_SPACING_S * cue_trial.RATE)
-    return Series(label, bucket_max(score, max(1, round(bucket_s * cue_trial.RATE))).tolist(),
-                  peaks_above(score, cue_trial.RATE, thresh, spacing),
-                  spacing_s=spacing / cue_trial.RATE)
+def cue_series(hay: trial.Audio, label: str, needle: trial.Audio, bucket_s: float, thresh: float) -> Series:
+    score = trial.similarity(hay, needle)
+    spacing = max(needle.size, LABEL_SPACING_S * trial.RATE)
+    return Series(label, bucket_max(score, max(1, round(bucket_s * trial.RATE))).tolist(),
+                  peaks_above(score, trial.RATE, thresh, spacing),
+                  spacing_s=spacing / trial.RATE)
 
 
 def main() -> None:
@@ -263,7 +260,7 @@ def main() -> None:
     ap.add_argument("cues", nargs="+", metavar="CUE", help="cue clip(s), one series each")
     ap.add_argument("--quarters", action="store_true",
                     help="also plot the first and last quarter of each cue")
-    ap.add_argument("--thresh", type=float, default=cue_trial.DEFAULT_THRESH,
+    ap.add_argument("--thresh", type=float, default=trial.DEFAULT_THRESH,
                     help="threshold line, and the floor for labelled peaks (default: %(default)s)")
     ap.add_argument("--bucket", type=float,
                     help="seconds per plotted point; the max score in each is kept "
@@ -279,10 +276,10 @@ def main() -> None:
     fmt = output_format(out)
     bucket = args.bucket or default_bucket(fmt)
     try:
-        hay = cue_trial.decode(args.episode)
+        hay = trial.decode(args.episode)
         series: list[Series] = []
         for path in args.cues:
-            name, needle = os.path.basename(path), cue_trial.decode(path)
+            name, needle = os.path.basename(path), trial.decode(path)
             clips = [(name, needle)]
             if args.quarters:
                 q = needle.size // 4
@@ -297,10 +294,10 @@ def main() -> None:
             f.write(build_svg(series, bucket, args.thresh))
         else:
             f.write(build_html(series, bucket, args.thresh, os.path.basename(args.episode),
-                               duration=hay.size / cue_trial.RATE))
+                               duration=hay.size / trial.RATE))
     print(f"wrote {out}")
     for s in series:
-        print(f"  {s.label}: " + (", ".join(f"{cue_trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))
+        print(f"  {s.label}: " + (", ".join(f"{trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))
 
 
 if __name__ == "__main__":
