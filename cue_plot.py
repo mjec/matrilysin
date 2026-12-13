@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["numpy>=2", "scipy>=1.13"]
-# ///
 """Plot cue match score against time for one episode, as self-contained HTML or SVG.
 
 For comparing cue clips by eye: a short clip against a long one, or a clip against

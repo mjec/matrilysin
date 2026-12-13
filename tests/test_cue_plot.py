@@ -3,7 +3,7 @@
 The page's own logic is tested in cue_plot.test.js (see test_cue_plot_js.py).
 
 Run from the repository root:
-    uv run --with numpy --with scipy python -m unittest discover -s scripts/cue-trial/tests -v
+    uv run python -m unittest discover -s tests -v
 """
 import base64
 import json

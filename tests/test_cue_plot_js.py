@@ -3,7 +3,7 @@ built-in test runner. Skipped where Node is not installed: Node is only needed t
 test the page, never to build or view it.
 
 Run from the repository root:
-    uv run --with numpy --with scipy python -m unittest discover -s scripts/cue-trial/tests -v
+    uv run python -m unittest discover -s tests -v
 """
 import os
 import shutil

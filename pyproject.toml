@@ -1,0 +1,9 @@
+[project]
+name = "matrilysin"
+version = "0.0.0"
+description = "Cut podcast ad breaks bounded by recurring cue sounds"
+requires-python = ">=3.11"
+dependencies = ["numpy>=2", "scipy>=1.13"]
+
+[tool.uv]
+package = false

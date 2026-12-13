@@ -1,5 +1,5 @@
 // Unit tests for the pure logic in ../cue_plot.js, the interactive page's script.
-// Run: node --test scripts/cue-trial/tests/cue_plot.test.js
+// Run: node --test tests/cue_plot.test.js
 // (test_cue_plot_js.py runs this from the usual unittest command.)
 "use strict";
 const test = require("node:test");

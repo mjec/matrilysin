@@ -1,8 +1,4 @@
 #!/usr/bin/env python3
-# /// script
-# requires-python = ">=3.11"
-# dependencies = ["numpy>=2", "scipy>=1.13"]
-# ///
 """Trial cue-bounded ad removal across a sample of episodes per show.
 
 A do-nothing script: it walks you through each step and automates the dull ones.

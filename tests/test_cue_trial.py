@@ -1,7 +1,7 @@
 """Tests for cue_trial's matcher, cut planning and parsing.
 
 Run from the repository root:
-    uv run --with numpy --with scipy python -m unittest discover -s scripts/cue-trial/tests -v
+    uv run python -m unittest discover -s tests -v
 """
 import datetime
 import os
