@@ -19,11 +19,12 @@ title, ignoring case): from the pick, and from an earlier selection.
 Every step's result is saved under the work directory, so Ctrl-C is safe and a
 re-run carries on where it stopped. At the end it writes summary.md.
 
-    uv run cue-trial --workdir ~/cue-trial            # everything still to do
-    uv run cue-trial --workdir ~/cue-trial --show bb  # one show
-    uv run cue-trial --workdir ~/cue-trial --rerun    # match again (new clip,
-                                                      # thresh or limit); a verdict is
-                                                      # kept if the cuts didn't change
+    uv run matrilysin trial --workdir ~/cue-trial            # everything still to do
+    uv run matrilysin trial --workdir ~/cue-trial --show bb  # one show
+    uv run matrilysin trial --workdir ~/cue-trial --rerun    # match again (new
+                                                             # clip, thresh or limit);
+                                                             # a verdict is kept if
+                                                             # the cuts didn't change
 
 Cue kinds and how breaks are planned: see matrilysin.plan, appended below in --help.
 
@@ -39,7 +40,7 @@ import shutil
 import sys
 import time
 import urllib.request
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 from matrilysin import plan
@@ -402,9 +403,11 @@ def preflight(workdir: str) -> str:
     return toml
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
-        description=f"{__doc__}\n{plan.__doc__}", formatter_class=argparse.RawDescriptionHelpFormatter
+        prog="matrilysin trial",
+        description=f"{__doc__}\n{plan.__doc__}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     ap.add_argument(
         "--workdir",
@@ -413,7 +416,7 @@ def main() -> None:
     )
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
     ap.add_argument("--rerun", action="store_true", help="match every episode again, discarding verdicts")
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     workdir = os.path.abspath(args.workdir)
     try:

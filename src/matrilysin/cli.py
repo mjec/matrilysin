@@ -1,0 +1,32 @@
+"""usage: matrilysin COMMAND [ARGS...]
+
+Cut podcast ad breaks out at the cue sounds that mark them.
+
+Commands:
+  trial   try the cuts on a sample of each show's episodes, and review them
+  plot    plot cue match scores against time for one episode
+
+Run matrilysin COMMAND --help for each command's options.
+"""
+
+import sys
+from collections.abc import Callable, Sequence
+
+from matrilysin import plot, trial
+
+COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {"trial": trial.main, "plot": plot.main}
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if args and args[0] in ("-h", "--help"):
+        print(__doc__, end="")
+        sys.exit(0)
+    if not args:
+        print(__doc__, end="", file=sys.stderr)
+        sys.exit(2)
+    command, *rest = args
+    if command not in COMMANDS:
+        print(f"matrilysin: unknown command {command!r}\n\n{__doc__}", end="", file=sys.stderr)
+        sys.exit(2)
+    COMMANDS[command](rest)

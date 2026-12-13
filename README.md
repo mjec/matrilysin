@@ -10,17 +10,17 @@ recognition or language model is involved, and ads without cues stay in.
 
 So far this is two tools for trying cues against real episodes:
 
-- `cue-trial`: a do-nothing script that samples episodes from each show's
+- `matrilysin trial`: a do-nothing script that samples episodes from each show's
   feed, matches its cue clips, cuts, and walks you through checking each cut.
-- `cue-plot`: cue match score against time for one episode, as an
+- `matrilysin plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
 
-Both need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. They're the
-`matrilysin` package's commands; run them from the repository root:
+Both need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. They're subcommands
+of the `matrilysin` command; run them from the repository root:
 
 ```sh
-uv run cue-trial --workdir ~/cue-trial
-uv run cue-plot episode.mp3 cues/begin.wav cues/end.wav --quarters
+uv run matrilysin trial --workdir ~/cue-trial
+uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters
 ```
 
 Tests:

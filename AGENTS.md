@@ -18,7 +18,7 @@ before changing how cuts are planned, and keep it in step with the code.
 ## Layout
 
 The package is `src/matrilysin/`, built with uv_build. The first six modules
-are what the fetcher will share; the last two are tools.
+are what the fetcher will share; the rest are the command and its tools.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
   episode audio, and the peaks that count as matches.
@@ -29,9 +29,12 @@ are what the fetcher will share; the last two are tools.
   them against an episode's samples and plan its cuts. No files.
 - `shows.py`: shows.toml, the per-show config: loading, validation, defaults
   and the exclude filter.
-- `trial.py`: `cue-trial`, the do-nothing trial: sampling, the steps and the
+- `cli.py`: the `matrilysin` command, which hands each subcommand its
+  arguments. Each subcommand's module has `main(argv)` and its own argparse
+  parser.
+- `trial.py`: `matrilysin trial`, the do-nothing trial: sampling, the steps and the
   prompts.
-- `plot.py`: `cue-plot`, the interactive score-vs-time page. It inlines
+- `plot.py`: `matrilysin plot`, the interactive score-vs-time page. It inlines
   `plot.js` (package data) into the HTML as-is, so there is no JS build: types
   live in JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts`
   without deciding on a build step first.
@@ -54,7 +57,7 @@ pyright come from npm.
 
 ```sh
 uv sync                      # Python env (.venv), package installed editable
-uv run cue-trial --help      # the tools
+uv run matrilysin --help     # the tools
 npm ci                       # tsc, eslint, pyright
 npm test                     # unittest + node --test
 npm run typecheck            # tsc + pyright (strict)

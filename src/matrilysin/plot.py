@@ -3,7 +3,7 @@
 For comparing cue clips by eye: a short clip against a long one, or a clip against
 its own quarters (--quarters adds the first and last quarter of each cue).
 
-    uv run cue-plot episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
+    uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
 
 Each series is the normalised cross-correlation score (see match.similarity)
 at every lag, reduced to the maximum per bucket so a narrow peak is never lost to
@@ -272,8 +272,10 @@ def cue_series(hay: match.Audio, label: str, needle: match.Audio, bucket_s: floa
     )
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+def main(argv: Sequence[str] | None = None) -> None:
+    ap = argparse.ArgumentParser(
+        prog="matrilysin plot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
     ap.add_argument("episode", help="the episode audio")
     ap.add_argument("cues", nargs="+", metavar="CUE", help="cue clip(s), one series each")
     ap.add_argument("--quarters", action="store_true", help="also plot the first and last quarter of each cue")
@@ -294,7 +296,7 @@ def main() -> None:
         help="file to write: .svg for a static SVG, otherwise the interactive HTML page "
         "(default: <episode stem>-cues.html here)",
     )
-    args = ap.parse_args()
+    args = ap.parse_args(argv)
 
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not on PATH: decoding needs it.")
