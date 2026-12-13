@@ -1,0 +1,243 @@
+"""Tests for matrilysin fetch: choosing what to cut, pruning, and one show's pass
+with the network, ffmpeg and the matcher patched out.
+
+Run from the repository root:
+    uv run python -m unittest discover -s tests -v
+"""
+
+import dataclasses
+import datetime
+import json
+import os
+import re
+import tempfile
+import unittest
+from typing import Any
+from unittest import mock
+from xml.etree import ElementTree
+
+import numpy as np
+
+from matrilysin import breaks, feed, fetch, shows
+from matrilysin.plan import Cut
+
+UTC = datetime.UTC
+
+
+def ep(day: int, title: str = "t") -> feed.Episode:
+    published = datetime.datetime(2026, 1, 1, tzinfo=UTC) + datetime.timedelta(days=day)
+    return feed.Episode(
+        guid=f"g{day}", title=title, published=published.isoformat(), url=f"https://cdn.example/{day}.mp3"
+    )
+
+
+def show(**changes: Any) -> shows.Show:
+    base = shows.Show(
+        name="bb",
+        feed="https://upstream.example/rss",
+        cues={"tail": "t.wav"},
+        max_head=None,
+        max_break=None,
+        max_tail=60,
+        thresh=0.8,
+        rescue_thresh=0.8,
+        clear_zone=30,
+        min_gap=30,
+        episodes=5,
+        exclude=re.compile("trailer", re.IGNORECASE),
+        start=2,
+    )
+    return dataclasses.replace(base, **changes)
+
+
+def entry(e: feed.Episode, status: str = "served", **extra: Any) -> fetch.Entry:
+    return {"status": status, "episode": dataclasses.asdict(e), **extra}
+
+
+class ServedNameTest(unittest.TestCase):
+    def test_trials_name_plus_a_hash_of_the_guid(self) -> None:
+        a = feed.Episode(guid="one", title="Same", published="2026-12-08T10:00:00+00:00", url="https://c.example/x.m4a")
+        b = dataclasses.replace(a, guid="two")
+        self.assertRegex(fetch.served_name(a), r"^2026-12-08-same-[0-9a-f]{8}\.m4a$")
+        self.assertNotEqual(fetch.served_name(a), fetch.served_name(b))
+        self.assertEqual(fetch.served_name(a), fetch.served_name(dataclasses.replace(a, title="Same")))
+
+
+class SelectTest(unittest.TestCase):
+    def test_a_first_run_cuts_the_newest_start_and_skips_the_rest(self) -> None:
+        eps = [ep(5), ep(4), ep(3, "Trailer"), ep(2), ep(1)]
+        todo, marks = fetch.select(show(), {}, eps)
+        self.assertEqual([e.guid for e in todo], ["g5", "g4"])
+        self.assertEqual(marks, {"g3": "excluded", "g2": "skipped", "g1": "skipped"})
+
+    def test_later_runs_cut_every_episode_not_seen_before(self) -> None:
+        state = {"g2": entry(ep(2)), "g1": entry(ep(1), "skipped")}
+        eps = [ep(6), ep(5), ep(4), ep(3, "trailer"), ep(2), ep(1)]
+        todo, marks = fetch.select(show(), state, eps)
+        self.assertEqual([e.guid for e in todo], ["g6", "g5", "g4"])
+        self.assertEqual(marks, {"g3": "excluded"})
+
+    def test_a_changed_filter_does_not_revisit_or_unpublish(self) -> None:
+        state = {"g2": entry(ep(2, "Trailer")), "g1": entry(ep(1, "Bonus"), "excluded")}
+        todo, marks = fetch.select(show(), state, [ep(2, "Trailer"), ep(1, "Bonus")])
+        self.assertEqual((todo, marks), ([], {}))
+
+
+class PruneTest(unittest.TestCase):
+    def test_serves_the_newest_keep_and_prunes_older(self) -> None:
+        state = {
+            "g4": entry(ep(4)),
+            "g3": entry(ep(3)),
+            "g2": entry(ep(2), "skipped"),
+            "g1": entry(ep(1)),
+            "g0": entry(ep(0)),
+        }
+        self.assertEqual(sorted(fetch.to_prune(show(keep=2), state)), ["g0", "g1"])
+
+    def test_without_keep_nothing_is_pruned(self) -> None:
+        self.assertEqual(fetch.to_prune(show(), {f"g{d}": entry(ep(d)) for d in range(50)}), [])
+
+
+class ServedTest(unittest.TestCase):
+    def test_served_entries_under_the_base_url(self) -> None:
+        state = {
+            "g1": entry(ep(1), file="a b.mp3", length=10, duration=60.0),
+            "g2": entry(ep(2), "pruned", file="old.mp3", length=1, duration=1.0),
+        }
+        self.assertEqual(
+            fetch.served(state, "https://ours.example/feeds/", "bb"),
+            {"g1": feed.Served(url="https://ours.example/feeds/bb/a%20b.mp3", length=10, duration=60.0)},
+        )
+
+
+def upstream(*eps: feed.Episode) -> bytes:
+    items = "".join(
+        f"<item><title>{e.title}</title><guid>{e.guid}</guid>"
+        f"<pubDate>{datetime.datetime.fromisoformat(e.published):%a, %d %b %Y %H:%M:%S +0000}</pubDate>"
+        f'<enclosure url="{e.url}" length="1" type="audio/mpeg"/></item>'
+        for e in eps
+    )
+    return f'<?xml version="1.0"?><rss version="2.0"><channel><title>BB</title>{items}</channel></rss>'.encode()
+
+
+class RunShowTest(unittest.TestCase):
+    """One pass over a show with fakes for everything outside this repo: each
+    "download" writes the episode's URL, decoding fails for g2, and the
+    "matcher" cuts 10 s to 40 s out of g3 and finds nothing in g1."""
+
+    UNDECODABLE = 2  # the day of the episode decode fails on
+    HAS_A_BREAK = 3  # and of the one with a break
+
+    def setUp(self) -> None:
+        self.workdir = tempfile.mkdtemp()
+        self.out = tempfile.mkdtemp()
+        self.feed_xml = upstream(ep(3), ep(2), ep(1))
+        self.downloads: list[str] = []
+        patches = {
+            "fetch_feed": mock.Mock(side_effect=self.fake_fetch_feed),
+            "download": mock.Mock(side_effect=self.fake_download),
+            "load_needles": mock.Mock(return_value=breaks.Needles({}, {})),
+            "decode": mock.Mock(side_effect=self.fake_decode),
+            "find_breaks": mock.Mock(side_effect=self.fake_find_breaks),
+            "write_cut": mock.Mock(side_effect=self.fake_write_cut),
+            "log": mock.Mock(),
+        }
+        for name, fake in patches.items():
+            patcher = mock.patch.object(fetch, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_fetch_feed(self, _url: str) -> bytes:
+        return self.feed_xml
+
+    def fake_download(self, url: str, dest: str) -> None:
+        if url.endswith("/0.mp3"):
+            raise OSError("connection reset")
+        self.downloads.append(url)
+        with open(dest, "wb") as f:
+            f.write(url.encode())
+
+    def fake_decode(self, path: str) -> np.ndarray[Any, np.dtype[np.int16]]:
+        """100 s of samples, each the episode's day."""
+        with open(path, "rb") as f:
+            day = int(f.read().decode().rsplit("/", 1)[1].removesuffix(".mp3"))
+        if day == self.UNDECODABLE:
+            raise RuntimeError("decode: ffmpeg failed")
+        return np.full(100 * 8000, day, np.int16)
+
+    def fake_find_breaks(self, hay: Any, _needles: Any, _show: Any) -> breaks.Breaks:
+        cuts = [Cut(10, 40, "break")] if hay[0] == self.HAS_A_BREAK else []
+        return breaks.Breaks(duration=100, matches={}, partials={}, best_miss={}, cuts=cuts, notes=[])
+
+    def fake_write_cut(self, src: str, dest: str, keep: list[tuple[float, float]]) -> None:
+        with open(src, "rb") as f, open(dest, "wb") as g:
+            g.write(b"cut " + repr(keep).encode() + b" of " + f.read())
+
+    def run_show(self, s: shows.Show | None = None) -> fetch.State:
+        fetch.run_show(s or show(start=3), self.workdir, self.out, "https://ours.example/")
+        with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
+            return json.load(f)["episodes"]
+
+    def served_feed(self) -> list[tuple[str | None, str | None]]:
+        channel = ElementTree.parse(os.path.join(self.out, "bb", "feed.xml")).getroot().find("channel")
+        assert channel is not None
+        return [
+            (i.findtext("guid"), e.get("url"))
+            for i in channel.findall("item")
+            if (e := i.find("enclosure")) is not None
+        ]
+
+    def read_served(self, state: fetch.State, guid: str) -> bytes:
+        with open(os.path.join(self.out, "bb", state[guid]["file"]), "rb") as f:
+            return f.read()
+
+    def test_cuts_serves_uncut_on_failure_and_writes_the_feed(self) -> None:
+        state = self.run_show()
+
+        self.assertEqual({g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "served", "g1": "served"})
+        self.assertEqual(self.read_served(state, "g3"), b"cut [(0.0, 10), (40, 100)] of https://cdn.example/3.mp3")
+        self.assertEqual((state["g3"]["duration"], state["g3"]["cuts"]), (70, [[10, 40]]))
+        self.assertEqual(self.read_served(state, "g2"), b"https://cdn.example/2.mp3")
+        self.assertEqual((state["g2"]["duration"], state["g2"]["error"]), (None, "decode: ffmpeg failed"))
+        self.assertEqual(self.read_served(state, "g1"), b"https://cdn.example/1.mp3")
+        self.assertEqual((state["g1"]["duration"], state["g1"]["cuts"]), (100, []))
+        self.assertEqual(state["g3"]["length"], len(self.read_served(state, "g3")))
+        self.assertEqual(
+            self.served_feed(),
+            [(g, f"https://ours.example/bb/{state[g]['file']}") for g in ("g3", "g2", "g1")],
+        )
+        self.assertEqual(os.listdir(os.path.join(self.workdir, "fetch", "bb", "downloads")), [])
+
+    def test_a_second_run_cuts_only_what_is_new(self) -> None:
+        self.run_show()
+        self.downloads.clear()
+        self.feed_xml = upstream(ep(4), ep(3), ep(2), ep(1))
+        state = self.run_show()
+        self.assertEqual(self.downloads, ["https://cdn.example/4.mp3"])
+        self.assertEqual(state["g4"]["status"], "served")
+
+    def test_a_failed_download_is_left_for_the_next_run(self) -> None:
+        self.feed_xml = upstream(ep(1), ep(0))
+        state = self.run_show()
+        self.assertNotIn("g0", state)
+        self.assertEqual([g for g, _ in self.served_feed()], ["g1"])
+
+    def test_pruning_deletes_the_file_and_drops_it_from_the_feed(self) -> None:
+        state = self.run_show()
+        g1_file = os.path.join(self.out, "bb", state["g1"]["file"])
+        self.feed_xml = upstream(ep(4), ep(3), ep(2), ep(1))
+        state = self.run_show(show(start=3, keep=3))
+        self.assertEqual(state["g1"]["status"], "pruned")
+        self.assertFalse(os.path.exists(g1_file))
+        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g2"])
+
+    def test_an_unreachable_feed_changes_nothing(self) -> None:
+        self.run_show()
+        before = self.served_feed()
+        fetch.fetch_feed.side_effect = OSError("no route to host")  # type: ignore[attr-defined]
+        fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+        self.assertEqual(self.served_feed(), before)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,7 @@
 Cut podcast ad breaks out at the cue sounds that mark them.
 
 Commands:
+  fetch   cut each show's new episodes and write the feeds to serve
   trial   try the cuts on a sample of each show's episodes, and review them
   plot    plot cue match scores against time for one episode
 
@@ -12,9 +13,9 @@ Run matrilysin COMMAND --help for each command's options.
 import sys
 from collections.abc import Callable, Sequence
 
-from matrilysin import plot, trial
+from matrilysin import fetch, plot, trial
 
-COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {"trial": trial.main, "plot": plot.main}
+COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {"fetch": fetch.main, "trial": trial.main, "plot": plot.main}
 
 
 def main(argv: Sequence[str] | None = None) -> None:

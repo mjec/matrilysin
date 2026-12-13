@@ -18,7 +18,7 @@ before changing how cuts are planned, and keep it in step with the code.
 ## Layout
 
 The package is `src/matrilysin/`, built with uv_build. The first six modules
-are what the fetcher will share; the rest are the command and its tools.
+are shared by the subcommands; the rest are the command and the subcommands.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
   episode audio, and the peaks that count as matches.
@@ -32,6 +32,9 @@ are what the fetcher will share; the rest are the command and its tools.
 - `cli.py`: the `matrilysin` command, which hands each subcommand its
   arguments. Each subcommand's module has `main(argv)` and its own argparse
   parser.
+- `fetch.py`: `matrilysin fetch`, the fetcher: one unattended pass per run,
+  with state per show and one-line JSON logs. Its docstring says what it does
+  with new, excluded, failed and old episodes.
 - `trial.py`: `matrilysin trial`, the do-nothing trial: sampling, the steps and the
   prompts.
 - `plot.py`: `matrilysin plot`, the interactive score-vs-time page. It inlines

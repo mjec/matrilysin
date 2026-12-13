@@ -9,7 +9,7 @@ import io
 import unittest
 from unittest import mock
 
-from matrilysin import cli, plot, trial
+from matrilysin import cli, fetch, plot, trial
 
 
 class CliTest(unittest.TestCase):
@@ -40,7 +40,7 @@ class CliTest(unittest.TestCase):
         self.assertIn("'frobnicate'", err.getvalue())
 
     def test_each_commands_help_names_it_as_a_subcommand(self) -> None:
-        for name, command in (("trial", trial.main), ("plot", plot.main)):
+        for name, command in (("fetch", fetch.main), ("trial", trial.main), ("plot", plot.main)):
             with self.subTest(name):
                 out = io.StringIO()
                 with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):

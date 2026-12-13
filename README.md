@@ -6,19 +6,21 @@ A podcast that marks its ad breaks with the same short sound every episode can
 have them found by cross-correlation and cut without re-encoding. No speech
 recognition or language model is involved, and ads without cues stay in.
 
-## Existing tooling
+## Commands
 
-So far this is two tools for trying cues against real episodes:
-
+- `matrilysin fetch`: one pass over each show's feed. It cuts new episodes,
+  serves them from a directory of static files, and writes a rewritten feed
+  that points at them. Run it on a timer.
 - `matrilysin trial`: a do-nothing script that samples episodes from each show's
   feed, matches its cue clips, cuts, and walks you through checking each cut.
 - `matrilysin plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
 
-Both need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. They're subcommands
-of the `matrilysin` command; run them from the repository root:
+All three need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. Run them from
+the repository root:
 
 ```sh
+uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://feeds.example/
 uv run matrilysin trial --workdir ~/cue-trial
 uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters
 ```
