@@ -7,7 +7,11 @@ the feed, then for each episode it hasn't seen before:
   - if cutting fails, serves it uncut: a missed ad beats a missing episode;
   - if it doesn't decode, records it as rejected and serves nothing: it isn't
     audio, and could be anything;
-  - if the download fails, leaves it for the next run.
+  - if the download fails, or this machine can't decode or write (ffmpeg
+    missing, a full disk), leaves it for the next run.
+
+A show that fails is logged and skipped, and the pass exits 1 once the other
+shows have run.
 
 On a show's first run it cuts only the newest `start` episodes and records the
 rest as skipped. Episodes the exclude filter matches are recorded as excluded.
@@ -34,9 +38,11 @@ Needs ffmpeg on PATH.
 """
 
 import argparse
+import contextlib
 import dataclasses
 import datetime
 import hashlib
+import http.client
 import json
 import os
 import shutil
@@ -60,7 +66,7 @@ from matrilysin.feed import (
     parse_feed,
     rewrite_feed,
 )
-from matrilysin.match import RATE
+from matrilysin.match import RATE, Audio
 from matrilysin.plan import keep_segments
 from matrilysin.shows import Show, load_shows, without_excluded
 
@@ -78,6 +84,12 @@ State = dict[str, Entry]
 def log(event: str, **fields: object) -> None:
     """One short JSON object per line: syslog cuts long lines."""
     print(json.dumps({"event": event, **fields}, separators=(",", ":")), flush=True)
+
+
+def error_text(err: Exception) -> str:
+    """An error for a log line or state.json. Ours (RuntimeError, from ffmpeg)
+    already say what failed; anything else is named by its type."""
+    return str(err) if isinstance(err, RuntimeError) else f"{type(err).__name__}: {err}"
 
 
 # ---------------------------------------------------------------- pure logic
@@ -159,11 +171,23 @@ def fetch_feed(url: str) -> bytes:
         return r.read(MAX_FEED_BYTES + 1)
 
 
+class DownloadError(Exception):
+    """A download that failed, to try again next run."""
+
+
 def download(url: str, dest: str) -> None:
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    """Download url to dest, or raise DownloadError and leave nothing. Not only
+    OSError: a bad URL raises http.client.InvalidURL or ValueError, and a cut-off
+    response http.client.IncompleteRead."""
     part = dest + ".part"
-    with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
-        shutil.copyfileobj(r, f)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+        with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
+            shutil.copyfileobj(r, f)
+    except (OSError, http.client.HTTPException, ValueError) as err:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(part)
+        raise DownloadError(error_text(err)) from err
     os.replace(part, dest)
 
 
@@ -194,37 +218,33 @@ def save_state(path: str, state: State) -> None:
 
 
 def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entry:
-    """Download ep and serve it, cut if it can be. Raises OSError if the
-    download fails. If it doesn't decode, it's rejected: it isn't audio, and
-    could be anything (a web page, say). Anything after that serves it uncut."""
+    """Download ep and serve it, cut if it can be.
+
+    Raises DownloadError if the download fails, and OSError if this machine
+    can't decode or write (ffmpeg missing, a full disk): both are for the next
+    run, and leave nothing behind. If it doesn't decode, it's rejected: it isn't
+    audio, and could be anything (a web page, say). If matching or cutting fails
+    any other way, it's served uncut: a missed ad beats a missing episode.
+    """
     name = served_name(ep)
     src = os.path.join(paths.downloads, name)
-    download(ep.url, src)
-    try:
-        samples = decode(src)
-    except RuntimeError as err:
-        os.remove(src)
-        return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
     dest = os.path.join(paths.served, name)
     stem, ext = os.path.splitext(dest)
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
-    cuts: list[tuple[float, float]] = []
-    error = None
+    download(ep.url, src)
     try:
-        found = find_breaks(samples, needles, show)
-        cuts = [(c.start, c.end) for c in found.cuts]
-        if cuts:
-            keep = keep_segments(found.cuts, found.duration)
-            write_cut(src, part, keep)
-            duration: float | None = sum(end - start for start, end in keep)
-        else:
-            shutil.copyfile(src, part)
-            duration = found.duration
-    except RuntimeError as err:
-        shutil.copyfile(src, part)
-        cuts, duration, error = [], None, str(err)
-    os.replace(part, dest)
-    os.remove(src)
+        try:
+            samples = decode(src)
+        except OSError:
+            raise  # this machine's problem, not the episode's: try again next run
+        except Exception as err:  # it isn't audio we can read, whatever went wrong
+            return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": error_text(err)}
+        cuts, duration, error = cut_or_copy(src, part, samples, needles, show)
+        os.replace(part, dest)
+    finally:
+        for path in (src, part):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
     return {
         "status": "served",
         "episode": dataclasses.asdict(ep),
@@ -234,6 +254,26 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
         "cuts": cuts,
         "error": error,
     }
+
+
+def cut_or_copy(
+    src: str, part: str, samples: Audio, needles: Needles, show: Show
+) -> tuple[list[tuple[float, float]], float | None, str | None]:
+    """Write src's cut to part, or src itself if there are no cuts or cutting
+    fails. Returns (cuts made, duration if known, why it's uncut)."""
+    try:
+        found = find_breaks(samples, needles, show)
+        if not found.cuts:
+            shutil.copyfile(src, part)
+            return [], found.duration, None
+        keep = keep_segments(found.cuts, found.duration)
+        write_cut(src, part, keep)
+        return [(c.start, c.end) for c in found.cuts], sum(end - start for start, end in keep), None
+    except OSError:
+        raise  # this machine's problem, not the episode's: try again next run
+    except Exception as err:  # anything this episode trips must not stop the show, run after run
+        shutil.copyfile(src, part)
+        return [], None, error_text(err)
 
 
 def log_outcome(show_name: str, guid: str, e: Entry) -> None:
@@ -252,8 +292,8 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
     try:
         upstream = fetch_feed(show.feed)
         eps = parse_feed(upstream)
-    except (OSError, ValueError, ElementTree.ParseError) as err:
-        log("feed_failed", show=show.name, error=str(err))
+    except (OSError, http.client.HTTPException, ValueError, ElementTree.ParseError) as err:
+        log("feed_failed", show=show.name, error=error_text(err))
         return
 
     todo, marks = select(show, state, eps)
@@ -273,7 +313,7 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
         for ep in todo:
             try:
                 state[ep.guid] = cut_episode(ep, show, needles, paths)
-            except OSError as err:
+            except DownloadError as err:
                 log("download_failed", show=show.name, guid=ep.guid, error=str(err))
                 continue
             save_state(paths.state, state)
@@ -391,6 +431,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     unknown = set(args.show or []) - set(shows)
     if unknown:
         sys.exit(f"Not in shows.toml: {', '.join(sorted(unknown))}")
+    failed = False
     for show in shows.values():
         if not args.show or show.name in args.show:
-            run_show(show, workdir, os.path.abspath(args.out), args.base_url)
+            try:
+                run_show(show, workdir, os.path.abspath(args.out), args.base_url)
+            except Exception as err:  # one show's failure must not stop the others
+                log("show_failed", show=show.name, error=error_text(err))
+                failed = True
+    if failed:
+        sys.exit(1)

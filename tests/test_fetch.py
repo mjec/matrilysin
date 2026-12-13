@@ -7,6 +7,7 @@ Run from the repository root:
 
 import dataclasses
 import datetime
+import http.client
 import json
 import os
 import re
@@ -152,7 +153,7 @@ class RunShowTest(unittest.TestCase):
 
     def fake_download(self, url: str, dest: str) -> None:
         if url.endswith("/0.mp3"):
-            raise OSError("connection reset")
+            raise fetch.DownloadError("connection reset")
         self.downloads.append(url)
         with open(dest, "wb") as f:
             f.write(url.encode())
@@ -250,12 +251,94 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(state["g1"]["status"], "served")
         self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g1"])
 
+    def test_serves_uncut_when_matching_raises(self) -> None:
+        # A bug the episode trips is that episode's problem: it mustn't stop
+        # the rest of the show, run after run.
+        fetch.find_breaks.side_effect = ValueError("bad shape")  # type: ignore[attr-defined]
+        state = self.run_show()
+        self.assertEqual({g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "rejected", "g1": "served"})
+        self.assertEqual(self.read_served(state, "g3"), b"https://cdn.example/3.mp3")
+        self.assertEqual(state["g3"]["error"], "ValueError: bad shape")
+        self.assertEqual([g for g, _ in self.served_feed()], ["g3", "g1"])
+
+    def test_rejects_what_decoding_raises_on(self) -> None:
+        fetch.decode.side_effect = ValueError("buffer size must be a multiple of element size")  # type: ignore[attr-defined]
+        state = self.run_show()
+        self.assertEqual({e["status"] for e in state.values()}, {"rejected"})
+        self.assertEqual(state["g3"]["error"], "ValueError: buffer size must be a multiple of element size")
+
+    def test_an_os_error_after_downloading_is_retried_and_leaves_nothing(self) -> None:
+        # ffmpeg missing, a full disk: the machine's problem, not the episode's.
+        fetch.decode.side_effect = FileNotFoundError("ffmpeg")  # type: ignore[attr-defined]
+        with self.assertRaises(FileNotFoundError):
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+        fetch.find_breaks.side_effect = OSError("no space left")  # type: ignore[attr-defined]
+        fetch.decode.side_effect = self.fake_decode  # type: ignore[attr-defined]
+        with self.assertRaises(OSError):
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+        with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
+            self.assertEqual(json.load(f)["episodes"], {})
+        self.assertEqual(os.listdir(os.path.join(self.out, "bb")), [])
+        self.assertEqual(os.listdir(os.path.join(self.workdir, "fetch", "bb", "downloads")), [])
+
     def test_an_unreachable_feed_changes_nothing(self) -> None:
         self.run_show()
         before = self.served_feed()
         fetch.fetch_feed.side_effect = OSError("no route to host")  # type: ignore[attr-defined]
         fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
         self.assertEqual(self.served_feed(), before)
+
+
+class TruncatedResponse:
+    def __enter__(self) -> "TruncatedResponse":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        pass
+
+    def read(self, _n: int = -1) -> bytes:
+        raise http.client.IncompleteRead(b"half")
+
+
+class DownloadTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.mkdtemp()
+        self.dest = os.path.join(self.dir, "ep.mp3")
+
+    def test_an_invalid_url_fails_as_a_download(self) -> None:
+        # http.client.InvalidURL is not an OSError, and stopped every show.
+        with self.assertRaisesRegex(fetch.DownloadError, "nonnumeric port"):
+            fetch.download("http://cdn.example:abc/ep.mp3", self.dest)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_truncated_response_fails_as_a_download_and_leaves_nothing(self) -> None:
+        with (
+            mock.patch.object(fetch.urllib.request, "urlopen", return_value=TruncatedResponse()),
+            self.assertRaises(fetch.DownloadError),
+        ):
+            fetch.download("https://cdn.example/ep.mp3", self.dest)
+        self.assertEqual(os.listdir(self.dir), [])
+
+
+class MainTest(unittest.TestCase):
+    def test_a_failing_show_does_not_stop_the_others(self) -> None:
+        workdir = tempfile.mkdtemp()
+        with open(os.path.join(workdir, "shows.toml"), "w") as f:
+            for name in ("a", "b"):
+                f.write(f'[{name}]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+
+        def run_show(s: shows.Show, *_: object) -> None:
+            if s.name == "a":
+                raise ValueError("boom")
+
+        ran = mock.Mock(side_effect=run_show)
+        logged = mock.Mock()
+        args = ["--workdir", workdir, "--out", "o", "--base-url", "https://ours.example/"]
+        with mock.patch.multiple(fetch, run_show=ran, log=logged), self.assertRaises(SystemExit) as exit_:
+            fetch.main(args)
+        self.assertEqual([c.args[0].name for c in ran.call_args_list], ["a", "b"])
+        logged.assert_called_once_with("show_failed", show="a", error="ValueError: boom")
+        self.assertEqual(exit_.exception.code, 1)
 
 
 class SelfTestTest(unittest.TestCase):
