@@ -18,6 +18,9 @@ For each show in shows.toml it:
   5. lists each snippet and each join in the cut file to listen to (paths
      relative to the work directory), and asks for a verdict.
 
+A show's exclude regex drops episodes whose title it matches (anywhere in the
+title, ignoring case): from the pick, and from an earlier selection.
+
 Every step's result is saved under the work directory, so Ctrl-C is safe and a
 re-run carries on where it stopped. At the end it writes summary.md.
 
@@ -102,7 +105,7 @@ USER_AGENT = "cue-trial/0.4"
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break",
              "tail": "max_tail"}
-SHOW_KEYS = {"feed", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
+SHOW_KEYS = {"feed", "exclude", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
 VERDICTS = {
     "g": "good",
     "m": "missed an ad",
@@ -132,6 +135,7 @@ max_tail = 240
 # clear_zone = 30                     # seconds after the head and before the tail with no begin/end
 # min_gap = 30                        # shortest break, and the space every begin/end bumper needs
 # episodes = 5                        # how many to sample
+# exclude = "best of|trailer"         # skip episodes whose title matches (regex, any case)
 """
 
 
@@ -159,6 +163,7 @@ class Show:
     clear_zone: float
     min_gap: float
     episodes: int
+    exclude: re.Pattern | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -217,6 +222,12 @@ def load_shows(path):
         min_gap = float(t.get("min_gap", DEFAULT_MIN_GAP))
         if min_gap <= 0:
             raise ValueError(f"{where}: min_gap {min_gap} must be above 0")
+        exclude = t.get("exclude")
+        if exclude is not None:
+            try:
+                exclude = re.compile(exclude, re.IGNORECASE)
+            except (re.error, TypeError) as err:
+                raise ValueError(f"{where}: exclude {exclude!r} is not a valid regex: {err}") from None
         shows[name] = Show(
             name=name,
             feed=t["feed"],
@@ -229,8 +240,14 @@ def load_shows(path):
             clear_zone=float(t.get("clear_zone", DEFAULT_CLEAR_ZONE)),
             min_gap=min_gap,
             episodes=int(t.get("episodes", DEFAULT_EPISODES)),
+            exclude=exclude,
         )
     return shows
+
+
+def without_excluded(show, eps):
+    """eps less those whose title matches the show's exclude regex."""
+    return [e for e in eps if not (show.exclude and show.exclude.search(e.title))]
 
 
 def similarity(hay, needle, chunk=CHUNK_SECONDS * RATE):
@@ -722,11 +739,19 @@ def step_cues(workdir, show, paths):
 
 def step_select(show, paths):
     if os.path.exists(paths.selection):
-        return [Episode(**e) for e in read_json(paths.selection)]
+        saved = [Episode(**e) for e in read_json(paths.selection)]
+        kept = without_excluded(show, saved)
+        if len(kept) < len(saved):
+            say(f"  Excluded {len(saved) - len(kept)} of the {len(saved)} selected episodes by title; "
+                "delete selection.json to re-pick a full sample")
+        return kept
     say(f"  Fetching {show.feed}")
     req = urllib.request.Request(show.feed, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as r:
-        eps = parse_feed(r.read())
+        feed_eps = parse_feed(r.read())
+    eps = without_excluded(show, feed_eps)
+    if len(eps) < len(feed_eps):
+        say(f"  Excluded {len(feed_eps) - len(eps)} of {len(feed_eps)} episodes by title")
     picked = pick_spread(eps, show.episodes, DEFAULT_WINDOW_DAYS)
     write_json(paths.selection, [dataclasses.asdict(e) for e in picked])
     say(f"  Picked {len(picked)} of {len(eps)} episodes (saved; delete selection.json to re-pick):")
@@ -886,7 +911,7 @@ def write_summary(workdir, shows):
         paths = Paths(workdir, show)
         if not os.path.exists(paths.selection):
             continue
-        for e in (Episode(**x) for x in read_json(paths.selection)):
+        for e in without_excluded(show, [Episode(**x) for x in read_json(paths.selection)]):
             r = current_result(paths.result(e))
             if r:
                 rows.append(summary_row(show, e, r))

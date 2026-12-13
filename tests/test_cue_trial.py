@@ -481,6 +481,24 @@ class LoadShowsTest(unittest.TestCase):
         self.assertEqual(s.clear_zone, c.DEFAULT_CLEAR_ZONE)
         self.assertEqual(s.episodes, c.DEFAULT_EPISODES)
 
+    def test_exclude_drops_episodes_whose_title_matches_anywhere_ignoring_case(self):
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nexclude = "could happen here|^best of"\n')
+        s = c.load_shows(p)["bb"]
+        eps = [ep(1, "Part One: Galton"), ep(2, "IT COULD HAPPEN HERE Weekly 212"), ep(3, "Best Of: Sylvia"),
+               ep(4, "The best of times")]
+        self.assertEqual([e.title for e in c.without_excluded(s, eps)], ["Part One: Galton", "The best of times"])
+
+    def test_without_exclude_every_episode_stays(self):
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = c.load_shows(p)["bb"]
+        self.assertIsNone(s.exclude)
+        self.assertEqual(c.without_excluded(s, [ep(1), ep(2)]), [ep(1), ep(2)])
+
+    def test_exclude_must_be_a_valid_regex(self):
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nexclude = "part (one"\n')
+        with self.assertRaisesRegex(ValueError, r"\[bb\].*exclude 'part \(one' is not a valid regex"):
+            c.load_shows(p)
+
     def test_a_cue_needs_its_limit(self):
         _, p = self.write('[bb]\nfeed = "f"\nhead = "h.wav"\n')
         with self.assertRaisesRegex(ValueError, r"\[bb\].*'head' needs 'max_head'"):
