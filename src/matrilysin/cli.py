@@ -20,7 +20,7 @@ COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {"fetch": fetch.main, "tr
 
 def main(argv: Sequence[str] | None = None) -> None:
     args = list(sys.argv[1:] if argv is None else argv)
-    if args and args[0] in ("-h", "--help"):
+    if args and args[0] in ("help", "-h", "--help"):
         print(__doc__, end="")
         sys.exit(0)
     if not args:
