@@ -10,7 +10,7 @@ import os
 import shlex
 import subprocess
 import tempfile
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 
 import numpy as np
 import numpy.typing as npt
@@ -18,8 +18,10 @@ import numpy.typing as npt
 from matrilysin.match import RATE
 
 # Containers an episode comes in, as ffprobe names them: those of
-# feed.AUDIO_EXTENSIONS. ffprobe names MP4's "mov,mp4,m4a,3gp,3g2,mj2".
-EPISODE_FORMATS = {"mp3", "mov", "mp4", "m4a", "aac", "ogg"}
+# feed.AUDIO_EXTENSIONS. ffprobe names MP4's "mov,mp4,m4a,3gp,3g2,mj2". They're
+# also the demuxers ffmpeg may read an episode with: -format_whitelist matches
+# any of a demuxer's names.
+EPISODE_FORMATS = frozenset({"mp3", "mov", "mp4", "m4a", "aac", "ogg"})
 PROBE_TIMEOUT_S = 60  # reading the headers of a local file takes well under a second
 
 
@@ -44,6 +46,14 @@ def run(tool: str, flags: Sequence[str], args: Sequence[str], context: str, time
     return p.stdout
 
 
+def confined(formats: Iterable[str]) -> list[str]:
+    """Input options that let ffmpeg or ffprobe read only these demuxers, and
+    only from local files: for an episode, which upstream chose. Checked with
+    ffmpeg 7.1: anything else fails "not on whitelist", and the concat
+    demuxer passes both lists on to the files it opens."""
+    return ["-protocol_whitelist", "file", "-format_whitelist", ",".join(formats)]
+
+
 def ffmpeg(*args: str, context: str, timeout: float | None = None) -> bytes:
     """Run ffmpeg with args and return its stdout."""
     return run("ffmpeg", ["-nostdin", "-loglevel", "error", "-y"], args, context, timeout)
@@ -51,8 +61,13 @@ def ffmpeg(*args: str, context: str, timeout: float | None = None) -> bytes:
 
 def check_audio(path: str) -> None:
     """Raise NotAudioError unless ffprobe finds path is one of EPISODE_FORMATS,
-    with an audio stream."""
-    flags = ["-v", "error", "-show_entries", "format=format_name:stream=codec_type", "-of", "json"]
+    with an audio stream. ffprobe may only use those demuxers: it's the first
+    thing to parse an episode. The format check below still stands, in case
+    another ffmpeg treats the whitelist differently."""
+    flags = [
+        *("-v", "error", *confined(sorted(EPISODE_FORMATS))),
+        *("-show_entries", "format=format_name:stream=codec_type", "-of", "json"),
+    ]
     try:
         out = json.loads(run("ffprobe", flags, [path], "check_audio", PROBE_TIMEOUT_S))
     except RuntimeError as err:
@@ -66,17 +81,22 @@ def check_audio(path: str) -> None:
         raise NotAudioError(f"check_audio: {path} has no audio stream")
 
 
-def decode(path: str, max_seconds: int | None = None, timeout: float | None = None) -> npt.NDArray[np.int16]:
+def decode(
+    path: str, max_seconds: int | None = None, timeout: float | None = None, formats: Collection[str] | None = None
+) -> npt.NDArray[np.int16]:
     """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
     audio. Kept as int16, a quarter of float64's size; similarity() converts a
     chunk at a time.
 
     Raises TooLongError if the audio runs to max_seconds, rather than return
-    its start: cuts planned on a truncated decode would cut the rest.
+    its start: cuts planned on a truncated decode would cut the rest. With
+    formats, ffmpeg may read path only with those demuxers, and only as a
+    local file; without, anything goes (a cue clip, which is WAV).
     """
     cap = ["-t", str(max_seconds)] if max_seconds is not None else []
+    confine = confined(sorted(formats)) if formats is not None else []
     out = ffmpeg(
-        *("-i", path, *cap, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
+        *(*confine, "-i", path, *cap, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
         context="decode",
         timeout=timeout,
     )
@@ -86,8 +106,9 @@ def decode(path: str, max_seconds: int | None = None, timeout: float | None = No
     return samples
 
 
-def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
-    """Stream-copy the keep segments into dest (no re-encode)."""
+def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]], formats: Collection[str] | None = None) -> None:
+    """Stream-copy the keep segments into dest (no re-encode). formats
+    confines reading src as decode's does."""
     quoted = "'" + os.path.abspath(src).replace("'", "'\\''") + "'"
     lines = ["ffconcat version 1.0"]
     for start, end in keep:
@@ -95,7 +116,8 @@ def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
     with tempfile.NamedTemporaryFile("w", suffix=".ffconcat", delete=False) as f:
         f.write("\n".join(lines) + "\n")
     try:
-        ffmpeg("-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest, context=f"cutting {src}")
+        confine = confined(["concat", *sorted(formats)]) if formats is not None else []
+        ffmpeg(*confine, "-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest, context=f"cutting {src}")
     finally:
         os.remove(f.name)
 

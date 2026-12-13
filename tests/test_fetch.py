@@ -178,7 +178,7 @@ class RunShowTest(unittest.TestCase):
         cuts = [Cut(10, 40, "break")] if hay[0] == self.HAS_A_BREAK else []
         return breaks.Breaks(duration=100, matches={}, partials={}, best_miss={}, cuts=cuts, notes=[])
 
-    def fake_write_cut(self, src: str, dest: str, keep: list[tuple[float, float]]) -> None:
+    def fake_write_cut(self, src: str, dest: str, keep: list[tuple[float, float]], **_: object) -> None:
         with open(src, "rb") as f, open(dest, "wb") as g:
             g.write(b"cut " + repr(keep).encode() + b" of " + f.read())
 
@@ -296,6 +296,11 @@ class RunShowTest(unittest.TestCase):
     def test_decodes_up_to_the_cap(self) -> None:
         self.run_show()
         self.assertEqual(fetch.decode.call_args.kwargs["max_seconds"], fetch.MAX_EPISODE_S)  # type: ignore[attr-defined]
+
+    def test_ffmpeg_reads_episodes_as_episode_formats_only(self) -> None:
+        self.run_show()
+        for tool in (fetch.decode, fetch.write_cut):
+            self.assertEqual(tool.call_args.kwargs["formats"], audio.EPISODE_FORMATS)  # type: ignore[attr-defined]
 
     def test_rejects_a_download_past_the_size_cap(self) -> None:
         fetch.download.side_effect = fetch.TooLargeError("over 1073741824 bytes")  # type: ignore[attr-defined]

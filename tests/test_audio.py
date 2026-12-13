@@ -26,10 +26,29 @@ def probed(format_name: str, *codec_types: str) -> mock.Mock:
     return ran(stdout=json.dumps(out).encode())
 
 
+def option(args: list[str], name: str) -> str | None:
+    """The value after name in args, if it's before the input file."""
+    before_input = args[: args.index("-i")] if "-i" in args else args
+    return before_input[before_input.index(name) + 1] if name in before_input else None
+
+
+EPISODE_WHITELIST = ",".join(sorted(audio.EPISODE_FORMATS))
+
+
 class CheckAudioTest(unittest.TestCase):
     def check(self, run: mock.Mock) -> None:
         with mock.patch.object(audio.subprocess, "run", run):
             audio.check_audio("ep.mp3")
+
+    def test_ffprobe_may_only_read_episode_formats_from_files(self) -> None:
+        # The probe is the first thing to parse a hostile file: the fewer
+        # demuxers and protocols it can reach, the better.
+        run = probed("mp3", "audio")
+        self.check(run)
+        args: list[str] = run.call_args.args[0]
+        self.assertEqual(option(args, "-format_whitelist"), EPISODE_WHITELIST)
+        self.assertEqual(option(args, "-protocol_whitelist"), "file")
+        self.assertEqual(args[-1], "ep.mp3")
 
     def test_an_episode_container_with_audio_passes(self) -> None:
         for name in ("mp3", "mov,mp4,m4a,3gp,3g2,mj2", "aac", "ogg"):
@@ -103,6 +122,35 @@ class DecodeTest(unittest.TestCase):
         samples, run = self.decode(10)
         self.assertEqual(samples.size, 10 * RATE)
         self.assertNotIn("-t", run.call_args.args[0])
+
+    def test_confined_to_formats_and_files_when_given_formats(self) -> None:
+        _, run = self.decode(10, formats=audio.EPISODE_FORMATS)
+        args: list[str] = run.call_args.args[0]
+        self.assertEqual(option(args, "-format_whitelist"), EPISODE_WHITELIST)
+        self.assertEqual(option(args, "-protocol_whitelist"), "file")
+
+    def test_unconfined_without_formats(self) -> None:
+        # Cue clips are WAV, and plot takes whatever it's given.
+        _, run = self.decode(10)
+        self.assertNotIn("-format_whitelist", run.call_args.args[0])
+        self.assertNotIn("-protocol_whitelist", run.call_args.args[0])
+
+
+class WriteCutTest(unittest.TestCase):
+    def write_cut(self, **kwargs: Any) -> list[str]:
+        run = ran()
+        with mock.patch.object(audio.subprocess, "run", run):
+            audio.write_cut("ep.mp3", "cut.mp3", [(0.0, 1.0)], **kwargs)
+        return run.call_args.args[0]
+
+    def test_confined_to_concat_formats_and_files_when_given_formats(self) -> None:
+        # The concat demuxer passes the whitelist on to the file it opens.
+        args = self.write_cut(formats=audio.EPISODE_FORMATS)
+        self.assertEqual(option(args, "-format_whitelist"), "concat," + EPISODE_WHITELIST)
+        self.assertEqual(option(args, "-protocol_whitelist"), "file")
+
+    def test_unconfined_without_formats(self) -> None:
+        self.assertNotIn("-format_whitelist", self.write_cut())
 
 
 if __name__ == "__main__":

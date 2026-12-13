@@ -59,7 +59,7 @@ from typing import Any, BinaryIO
 from xml.etree import ElementTree
 from xml.parsers import expat
 
-from matrilysin.audio import NotAudioError, check_audio, decode, ffmpeg, write_cut
+from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.feed import (
     MAX_FEED_BYTES,
@@ -303,13 +303,13 @@ def cut_or_copy(
     """Write src's cut to part, or src itself if there are no cuts or decoding
     or cutting fails. Returns (cuts made, duration if known, why it's uncut)."""
     try:
-        samples = decode(src, max_seconds=MAX_EPISODE_S, timeout=DECODE_TIMEOUT_S)
+        samples = decode(src, max_seconds=MAX_EPISODE_S, timeout=DECODE_TIMEOUT_S, formats=EPISODE_FORMATS)
         found = find_breaks(samples, needles, show)
         if not found.cuts:
             shutil.copyfile(src, part)
             return [], found.duration, None
         keep = keep_segments(found.cuts, found.duration)
-        write_cut(src, part, keep)
+        write_cut(src, part, keep, formats=EPISODE_FORMATS)
         return [(c.start, c.end) for c in found.cuts], sum(end - start for start, end in keep), None
     except OSError:
         raise  # this machine's problem, not the episode's: try again next run

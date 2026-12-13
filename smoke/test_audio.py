@@ -85,6 +85,20 @@ class AudioSmokeTest(unittest.TestCase):
             audio.decode(self.sources["mp3"], max_seconds=5)
         self.assertAlmostEqual(len(audio.decode(self.sources["mp3"], max_seconds=60)) / RATE, 10.0, delta=0.01)
 
+    def test_decode_and_write_cut_confined_to_formats(self) -> None:
+        samples = audio.decode(self.sources["mp3"], formats=audio.EPISODE_FORMATS)
+        self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=0.01)
+        audio.write_cut(self.sources["mp3"], self.out("confined.mp3"), [(1.0, 3.0)], formats=audio.EPISODE_FORMATS)
+        self.assertAlmostEqual(seconds(self.out("confined.mp3")), 2.0, delta=EXCESS_PER_SEGMENT)
+        for refused in (
+            lambda: audio.decode(self.sources["wav"], formats=audio.EPISODE_FORMATS),
+            lambda: audio.write_cut(
+                self.sources["wav"], self.out("x.wav"), [(1.0, 3.0)], formats=audio.EPISODE_FORMATS
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "not on whitelist"):
+                refused()
+
     def test_write_cut_keeps_each_segment(self) -> None:
         keeps = [[(0.0, 1.0), (2.0, 3.0)], [(0.3, 1.7), (4.1, 6.9), (8.0, 10.0)]]
         for ext, src in self.sources.items():
