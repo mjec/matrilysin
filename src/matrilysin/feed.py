@@ -177,7 +177,6 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     """The feed to serve in place of xml_bytes, with only the items served names
     (by item_guid). See this module's docstring for the rules."""
     check_untrusted(xml_bytes)
-    register_prefixes(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     channel = root.find("channel")
     if channel is None:
@@ -197,10 +196,11 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
                 upstream.add(guid)
                 serve_item(el, s)
     kept: list[ElementTree.Element] = []
+    saved: list[bytes] = []
     for guid, s in served.items():
         if guid not in upstream and s.item is not None:
             check_untrusted(s.item)
-            register_prefixes(s.item)
+            saved.append(s.item)
             el = ElementTree.fromstring(s.item)
             serve_item(el, s)
             kept.append(el)
@@ -212,6 +212,12 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     block.text = "Yes"
     channel.insert(first_item, block)
     ElementTree.indent(root)  # added and removed elements leave ragged whitespace
+    # The registry is global, and the last prefix registered for a URI wins:
+    # itunes for our itunes:block, then saved items', then upstream's.
+    ElementTree.register_namespace("itunes", ITUNES)
+    for item in saved:
+        register_prefixes(item)
+    register_prefixes(xml_bytes)
     return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
 
 

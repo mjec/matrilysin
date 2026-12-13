@@ -368,6 +368,25 @@ class RewriteFeedTest(unittest.TestCase):
         assert channel is not None
         self.assertEqual([g.text for g in channel.findall("item/guid")], ["https://cdn.example/c.mp3"])
 
+    def test_upstreams_prefixes_win_over_a_saved_items(self) -> None:
+        # ElementTree's prefix registry is global: the last registered wins.
+        saved = (
+            b'<item xmlns:it="http://www.itunes.com/dtds/podcast-1.0.dtd"><guid>gone</guid>'
+            b'<enclosure url="https://cdn.example/g.mp3"/><it:episode>3</it:episode></item>'
+        )
+        served = {"gone": feed.Served(url="https://ours.example/g.mp3", length=1, duration=1, item=saved)}
+        xml = feed.rewrite_feed(UPSTREAM, served)
+        self.assertIn(b"<itunes:episode>3</itunes:episode>", xml)
+        self.assertNotIn(b"it:", xml.replace(b"itunes:", b""))
+
+    def test_itunes_block_is_itunes_whatever_an_earlier_feed_registered(self) -> None:
+        # fetch rewrites every show's feed in one process; this one doesn't
+        # declare the itunes namespace, so it would get the last show's prefix.
+        ElementTree.register_namespace("elsewhere", NS["itunes"])
+        self.addCleanup(ElementTree.register_namespace, "itunes", NS["itunes"])
+        xml = feed.rewrite_feed(b"<rss><channel><title>T</title></channel></rss>", {})
+        self.assertIn(b"<itunes:block", xml)
+
     def test_serving_nothing_leaves_an_empty_channel(self) -> None:
         channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, {})).find("channel")
         assert channel is not None
