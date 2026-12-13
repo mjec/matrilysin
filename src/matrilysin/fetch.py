@@ -285,9 +285,9 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
     both are for the next run, and leave nothing behind.
 
     It's rejected, and never served, if it's unfetchable (a bad URL, too large)
-    or ffprobe finds it isn't an episode's audio: it could be anything (a web page, say). Past the probe
-    it's audio, so if decoding, matching or cutting fails any other way, it's
-    served uncut: a missed ad beats a missing episode.
+    or ffprobe finds it isn't an episode's audio: it could be anything (a web
+    page, say). Past the probe it's audio, so if decoding, matching or cutting
+    fails any other way, it's served uncut: a missed ad beats a missing episode.
     """
     name = served_name(ep)
     src = os.path.join(paths.downloads, name)
