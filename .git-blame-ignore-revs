@@ -1,0 +1,10 @@
+# Mechanical reformats, for git blame --ignore-revs-file (GitHub reads this file).
+
+# Ruff fixes
+0b63fb78cc134ec68b0867828133c00b843e2fa3
+
+# Ruff fixes
+17980bb7d24629dd01d47ad126b91e2cbe4a61c
+
+# Reformat line lengths
+32dc797d805ff0d05703fe7aacd946b193656a5e
