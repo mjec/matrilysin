@@ -42,7 +42,10 @@ npm run lint                 # eslint + ruff
 npm run check                # all of the above
 ```
 
-Runtime needs `ffmpeg` on PATH.
+Runtime needs `ffmpeg` on PATH. That's deliberate: the cutter stream-copies
+MP3 and M4A without re-encoding, which no Python-native library does. PyAV
+(FFmpeg's libraries in a wheel) was considered and turned down, because
+deployment installs ffmpeg anyway (`apk add ffmpeg`).
 
 ## Conventions
 
