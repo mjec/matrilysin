@@ -7,8 +7,7 @@ build/
 dist/
 *.egg-info/
 
-# Podcast audio and cue clips are copyrighted, and too big for git anyway:
-# keep trial workdirs and episodes outside the repo.
+# Audio that may end up here for testing
 *.mp3
 *.m4a
 *.aac
