@@ -231,6 +231,13 @@ class RunShowTest(unittest.TestCase):
         self.assertFalse(os.path.exists(g1_file))
         self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g2"])
 
+    def test_an_episode_upstream_drops_stays_served(self) -> None:
+        self.run_show()
+        self.feed_xml = upstream(ep(4), ep(3), ep(2))
+        state = self.run_show()
+        self.assertEqual(state["g1"]["status"], "served")
+        self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3", "g2", "g1"])
+
     def test_an_unreachable_feed_changes_nothing(self) -> None:
         self.run_show()
         before = self.served_feed()

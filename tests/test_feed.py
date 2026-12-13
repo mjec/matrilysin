@@ -65,6 +65,42 @@ NETSCAPE = b"""<?xml version="1.0"?>
 """
 
 
+class KeptItemsTest(unittest.TestCase):
+    """An episode upstream no longer lists stays in our feed, from its saved item."""
+
+    def setUp(self) -> None:
+        self.items = feed.items_by_guid(UPSTREAM)
+
+    def test_each_item_by_guid_with_its_namespaces(self) -> None:
+        self.assertEqual(set(self.items), {"abc-1", "abc-2", "https://cdn.example/c.mp3"})
+        item = ElementTree.fromstring(self.items["abc-1"])
+        self.assertEqual(item.findtext("itunes:duration", namespaces=NS), "47:00")
+
+    def test_a_served_item_upstream_dropped_comes_back_rewritten_after_the_rest(self) -> None:
+        upstream_now = UPSTREAM.replace(b'<guid isPermaLink="false">abc-1</guid>', b"<guid>abc-9</guid>")
+        served = {
+            "abc-9": feed.Served(url="https://ours.example/9.mp3", length=9, duration=9),
+            "abc-1": feed.Served(url="https://ours.example/1.mp3", length=1, duration=1, item=self.items["abc-1"]),
+        }
+        channel = ElementTree.fromstring(feed.rewrite_feed(upstream_now, served)).find("channel")
+        assert channel is not None
+        items = channel.findall("item")
+        self.assertEqual([i.findtext("guid") for i in items], ["abc-9", "abc-1"])
+        kept = items[1]
+        enclosure = kept.find("enclosure")
+        assert enclosure is not None
+        self.assertEqual((enclosure.get("url"), enclosure.get("length")), ("https://ours.example/1.mp3", "1"))
+        self.assertEqual(kept.findtext("itunes:duration", namespaces=NS), "00:00:01")
+        self.assertEqual(kept.findall("media:content", namespaces=NS), [])
+
+    def test_upstreams_item_wins_over_a_saved_one(self) -> None:
+        saved = self.items["abc-1"].replace(b"Served, with everything", b"Old title")
+        served = {"abc-1": feed.Served(url="https://ours.example/1.mp3", length=1, duration=1, item=saved)}
+        channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, served)).find("channel")
+        assert channel is not None
+        self.assertEqual([i.findtext("title") for i in channel.findall("item")], ["Served, with everything"])
+
+
 class UntrustedXmlTest(unittest.TestCase):
     """Feeds are untrusted, and the Expat behind ElementTree may predate the fixes
     for entity expansion attacks: refuse what needs them."""

@@ -4,7 +4,8 @@ serve in place of the upstream one.
 rewrite_feed's rules: a podcast app must only ever reach our cut audio.
 
 - Only the items we serve stay, in upstream order: filtered, unprocessed and
-  pruned episodes are gone.
+  pruned episodes are gone. A served episode upstream no longer lists comes
+  back from its saved item (items_by_guid), after the rest, newest first.
 - Each item's enclosure points at our file, with its length; extra enclosures
   go. itunes:duration is the cut file's, when known. An item with no guid gets
   its upstream enclosure URL as one, since that was its identity.
@@ -65,6 +66,15 @@ class Served:
     url: str
     length: int  # bytes
     duration: float | None  # seconds; None keeps upstream's, if any
+    # Its item as items_by_guid saved it: served if upstream no longer lists it.
+    item: bytes | None = None
+
+
+def published(item: ElementTree.Element) -> datetime.datetime:
+    """An item's pubDate, or the earliest time if it has none."""
+    pub = item.findtext("pubDate")
+    when = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
+    return when if when.tzinfo else when.replace(tzinfo=datetime.UTC)
 
 
 def item_guid(item: ElementTree.Element, url: str) -> str:
@@ -117,12 +127,7 @@ def parse_feed(xml_bytes: bytes) -> list[Episode]:
         if not url:
             continue
         title = (item.findtext("title") or "").strip()
-        guid = item_guid(item, url)
-        pub = item.findtext("pubDate")
-        published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
-        if published.tzinfo is None:
-            published = published.replace(tzinfo=datetime.UTC)
-        eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=url))
+        eps.append(Episode(guid=item_guid(item, url), title=title, published=published(item).isoformat(), url=url))
     if not eps:
         raise ValueError("feed has no items with an enclosure")
     eps.sort(key=lambda e: datetime.datetime.fromisoformat(e.published), reverse=True)
@@ -140,26 +145,35 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     """The feed to serve in place of xml_bytes, with only the items served names
     (by item_guid). See this module's docstring for the rules."""
     check_untrusted(xml_bytes)
-    # ElementTree names namespaces ns0, ns1... unless they are registered, and
-    # the registry is global: register the feed's own prefixes before writing.
-    for prefix, uri in namespaces(xml_bytes):
-        if prefix and not re.fullmatch(r"ns\d+", prefix):
-            ElementTree.register_namespace(prefix, uri)
+    register_prefixes(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     channel = root.find("channel")
     if channel is None:
         raise ValueError("feed has no channel")
+    upstream: set[str] = set()
     for el in list(channel):
         if el.tag in DROP_FROM_CHANNEL:
             channel.remove(el)
         elif el.tag == "item":
             enc = el.find("enclosure")
             url = enc.get("url") if enc is not None else None
-            s = served.get(item_guid(el, url)) if url else None
-            if s is None:
+            guid = item_guid(el, url) if url else None
+            s = served.get(guid) if guid else None
+            if guid is None or s is None:
                 channel.remove(el)
             else:
+                upstream.add(guid)
                 serve_item(el, s)
+    kept: list[ElementTree.Element] = []
+    for guid, s in served.items():
+        if guid not in upstream and s.item is not None:
+            check_untrusted(s.item)
+            register_prefixes(s.item)
+            el = ElementTree.fromstring(s.item)
+            serve_item(el, s)
+            kept.append(el)
+    # Upstream lists newest first, and what it dropped is older still.
+    channel.extend(sorted(kept, key=published, reverse=True))
     first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
     block = ElementTree.Element(f"{{{ITUNES}}}block")
     block.text = "Yes"
@@ -188,6 +202,29 @@ def serve_item(item: ElementTree.Element, served: Served) -> None:
 def hms(seconds: float) -> str:
     s = round(seconds)
     return f"{s // 3600:02}:{s // 60 % 60:02}:{s % 60:02}"
+
+
+def items_by_guid(xml_bytes: bytes) -> dict[str, bytes]:
+    """Each item with an enclosure, serialized on its own with its namespace
+    declarations, by item_guid: kept to serve once upstream stops listing it."""
+    check_untrusted(xml_bytes)
+    register_prefixes(xml_bytes)
+    items: dict[str, bytes] = {}
+    for item in ElementTree.fromstring(xml_bytes).iter("item"):
+        enc = item.find("enclosure")
+        url = enc.get("url") if enc is not None else None
+        if url:
+            item.tail = None
+            items[item_guid(item, url)] = ElementTree.tostring(item, encoding="utf-8")
+    return items
+
+
+def register_prefixes(xml_bytes: bytes) -> None:
+    """ElementTree names namespaces ns0, ns1... unless they are registered, and
+    the registry is global: register the document's own prefixes before writing."""
+    for prefix, uri in namespaces(xml_bytes):
+        if prefix and not re.fullmatch(r"ns\d+", prefix):
+            ElementTree.register_namespace(prefix, uri)
 
 
 def namespaces(xml_bytes: bytes) -> list[tuple[str, str]]:

@@ -15,7 +15,8 @@ pulls in old episodes nor unpublishes served ones.
 
 Then it deletes served episodes past the newest `keep`, and writes
 --out/SHOW/feed.xml (see matrilysin.feed for how the feed is rewritten). The
-audio is at --base-url/SHOW/FILE.
+audio is at --base-url/SHOW/FILE. A served episode stays in the feed after
+upstream stops listing it, until keep prunes it.
 
 What it has seen is in --workdir/fetch/SHOW/state.json. Logs are one JSON
 object per line on stdout.
@@ -42,7 +43,15 @@ from xml.etree import ElementTree
 
 from matrilysin.audio import decode, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
-from matrilysin.feed import MAX_FEED_BYTES, Episode, Served, episode_filename, parse_feed, rewrite_feed
+from matrilysin.feed import (
+    MAX_FEED_BYTES,
+    Episode,
+    Served,
+    episode_filename,
+    items_by_guid,
+    parse_feed,
+    rewrite_feed,
+)
 from matrilysin.plan import keep_segments
 from matrilysin.shows import Show, load_shows, without_excluded
 
@@ -50,8 +59,9 @@ STATE_FORMAT = 1
 USER_AGENT = "matrilysin-fetch/0.1"
 
 # One state.json entry, by guid: status is served, skipped, excluded or pruned.
-# A served entry also has file, length, duration, cuts and error. JSON in and
-# out, so it stays a dict.
+# A served entry also has file, length, duration, cuts, error, and item: its
+# upstream XML, to serve once upstream stops listing it. JSON in and out, so it
+# stays a dict.
 Entry = dict[str, Any]
 State = dict[str, Entry]
 
@@ -100,6 +110,7 @@ def served(state: Mapping[str, Entry], base_url: str, show_name: str) -> dict[st
             url=f"{base}/{urllib.parse.quote(show_name)}/{urllib.parse.quote(e['file'])}",
             length=e["length"],
             duration=e["duration"],
+            item=e["item"].encode() if e.get("item") else None,
         )
         for g, e in state.items()
         if e["status"] == "served"
@@ -245,6 +256,11 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
             save_state(paths.state, state)
             e = state[ep.guid]
             log("served", show=show.name, guid=ep.guid, cuts=len(e["cuts"]), uncut_because=e["error"])
+
+    # Keep each served item as upstream lists it now, for when it stops.
+    for guid, item in items_by_guid(upstream).items():
+        if state.get(guid, {}).get("status") == "served":
+            state[guid]["item"] = item.decode()
 
     for guid in to_prune(show, state):
         file = os.path.join(paths.served, state[guid]["file"])
