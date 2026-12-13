@@ -235,11 +235,13 @@ def download(url: str, dest: str) -> None:
 
 
 def copy_capped(r: Any, f: BinaryIO) -> None:
-    """Copy response r to f, within MAX_EPISODE_BYTES and DOWNLOAD_DEADLINE_S.
+    """Copy response r to f, within MAX_EPISODE_BYTES and DOWNLOAD_DEADLINE_S,
+    and all of it: a truncated MP3 still decodes, so it would be served short.
     read1, not read: read(n) waits for all n bytes, so a trickle would hold it
     far past the deadline."""
-    if r.length is not None and r.length > MAX_EPISODE_BYTES:
-        raise TooLargeError(f"{r.length} bytes declared, over the {MAX_EPISODE_BYTES} allowed")
+    declared: int | None = r.length  # what's left to read, so take it first
+    if declared is not None and declared > MAX_EPISODE_BYTES:
+        raise TooLargeError(f"{declared} bytes declared, over the {MAX_EPISODE_BYTES} allowed")
     deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
     size = 0
     while chunk := r.read1(DOWNLOAD_CHUNK):
@@ -249,6 +251,8 @@ def copy_capped(r: Any, f: BinaryIO) -> None:
         f.write(chunk)
         if time.monotonic() > deadline:
             raise DownloadError(f"past the {DOWNLOAD_DEADLINE_S} s deadline, {size} bytes in")
+    if declared is not None and size < declared:
+        raise DownloadError(f"cut off at {size} of {declared} bytes")
 
 
 def write_atomically(path: str, data: bytes) -> None:

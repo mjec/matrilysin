@@ -423,6 +423,13 @@ class DownloadTest(unittest.TestCase):
             self.download(FakeResponse([b"half"], length=8, error=http.client.IncompleteRead(b"half")))
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_a_body_shorter_than_declared_fails_for_next_run(self) -> None:
+        # A truncated MP3 still decodes, with warnings: it would be served
+        # cut short.
+        with self.assertRaisesRegex(fetch.DownloadError, "4 of 8 bytes"):
+            self.download(FakeResponse([b"half"], length=8))
+        self.assertEqual(os.listdir(self.dir), [])
+
     def test_a_declared_length_past_the_cap_is_refused_unread(self) -> None:
         response = FakeResponse([b"x"], length=fetch.MAX_EPISODE_BYTES + 1)
         with self.assertRaises(fetch.TooLargeError):
