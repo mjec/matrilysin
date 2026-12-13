@@ -1,5 +1,6 @@
 """Smoke tests for matrilysin fetch against a real ffmpeg: its self-test, and
-one pass over a generated episode from a file:// feed. Like test_audio, these
+one pass over a generated episode from a file:// feed, its audio served over
+http from 127.0.0.1 (fetch refuses other enclosure schemes). Like test_audio, these
 fail without ffmpeg, and make their audio with ffmpeg's lavfi source.
 
 Run from the repository root:
@@ -7,12 +8,15 @@ Run from the repository root:
 """
 
 import contextlib
+import functools
+import http.server
 import io
 import json
 import os
 import pathlib
 import shutil
 import tempfile
+import threading
 import unittest
 from xml.etree import ElementTree
 
@@ -20,6 +24,11 @@ from matrilysin import audio, fetch
 from matrilysin.match import RATE
 
 ITUNES = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
+
+
+class QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, format: str, *args: object) -> None:
+        pass
 
 
 class FetchSmokeTest(unittest.TestCase):
@@ -37,6 +46,12 @@ class FetchSmokeTest(unittest.TestCase):
         self.cue = os.path.join(self.workdir, "cues", "tail.wav")
         noise = "anoisesrc=duration=2:color=pink:seed=7:amplitude=0.5"
         audio.ffmpeg("-f", "lavfi", "-i", noise, "-ar", str(RATE), "-ac", "1", self.cue, context="cue")
+        handler = functools.partial(QuietHandler, directory=self.upstream)
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.upstream_url = f"http://127.0.0.1:{server.server_address[1]}"
         with open(os.path.join(self.workdir, "shows.toml"), "w") as f:
             f.write(f'[t]\nfeed = "{pathlib.Path(self.upstream, "feed.xml").as_uri()}"\n')
             f.write('tail = "cues/tail.wav"\nmax_tail = 30\n')
@@ -64,7 +79,7 @@ class FetchSmokeTest(unittest.TestCase):
             f.write(
                 '<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>'
                 "<item><title>One</title><guid>e1</guid><pubDate>Mon, 07 Dec 2026 10:00:00 +0000</pubDate>"
-                f'<enclosure url="{pathlib.Path(episode).as_uri()}" length="1" type="audio/mpeg"/></item>'
+                f'<enclosure url="{self.upstream_url}/ep1.mp3" length="1" type="audio/mpeg"/></item>'
                 "</channel></rss>"
             )
         with contextlib.redirect_stdout(io.StringIO()):

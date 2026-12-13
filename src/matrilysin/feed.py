@@ -32,6 +32,13 @@ from xml.parsers import expat
 # A feed with thousands of episodes runs to a few MB.
 MAX_FEED_BYTES = 32 * 1024 * 1024
 
+# Enclosures are downloaded with urlopen, which also reads file:// (a local file)
+# and ftp:// (hosts http can't reach).
+ENCLOSURE_SCHEMES = {"http", "https"}
+# The extension picks ffmpeg's output muxer and the web server's content type,
+# so it comes from this list: anything else (.html, say) is named .mp3.
+AUDIO_EXTENSIONS = {".mp3", ".m4a", ".mp4", ".aac", ".ogg", ".oga", ".opus"}
+
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ATOM = "http://www.w3.org/2005/Atom"
 MEDIA = "http://search.yahoo.com/mrss/"
@@ -117,14 +124,14 @@ def check_untrusted(xml_bytes: bytes) -> None:
 
 
 def parse_feed(xml_bytes: bytes) -> list[Episode]:
-    """Episodes with an audio enclosure, newest first."""
+    """Episodes with an http or https enclosure, newest first."""
     check_untrusted(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     eps: list[Episode] = []
     for item in root.iter("item"):
         enc = item.find("enclosure")
         url = enc.get("url") if enc is not None else None
-        if not url:
+        if not url or urllib.parse.urlparse(url).scheme not in ENCLOSURE_SCHEMES:
             continue
         title = (item.findtext("title") or "").strip()
         eps.append(Episode(guid=item_guid(item, url), title=title, published=published(item).isoformat(), url=url))
@@ -137,8 +144,8 @@ def parse_feed(xml_bytes: bytes) -> list[Episode]:
 def episode_filename(ep: Episode) -> str:
     date = ep.published[:10]
     slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
-    ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower() or ".mp3"
-    return f"{date}-{slug}{ext}"
+    ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower()
+    return f"{date}-{slug}{ext if ext in AUDIO_EXTENSIONS else '.mp3'}"
 
 
 def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:

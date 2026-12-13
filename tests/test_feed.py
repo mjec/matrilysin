@@ -45,6 +45,15 @@ class ParseFeedTest(unittest.TestCase):
         self.assertEqual(eps[0].url, "https://cdn.example/b.m4a")
         self.assertEqual(eps[0].published, "2026-12-08T10:00:00-05:00")
 
+    def test_skips_enclosures_that_are_not_http(self) -> None:
+        # urlopen reads file:// too, and ftp:// reaches hosts http can't.
+        items = "".join(
+            f"<item><guid>{scheme}</guid><enclosure url='{scheme}://cdn.example/a.mp3'/></item>"
+            for scheme in ("https", "http", "HTTPS", "file", "ftp", "data")
+        )
+        eps = feed.parse_feed(f"<rss><channel>{items}</channel></rss>".encode())
+        self.assertEqual(sorted(e.guid for e in eps), ["HTTPS", "http", "https"])
+
     def test_rejects_a_feed_with_no_episodes(self) -> None:
         with self.assertRaisesRegex(ValueError, "no items with an enclosure"):
             feed.parse_feed(b"<rss><channel><title>x</title></channel></rss>")
@@ -141,6 +150,15 @@ class EpisodeFilenameTest(unittest.TestCase):
         name = feed.episode_filename(e)
         self.assertTrue(name.endswith(".mp3"))
         self.assertLessEqual(len(name), 80)
+
+    def test_an_extension_that_is_not_audio_becomes_mp3(self) -> None:
+        # ffmpeg picks its output muxer by extension, and the web server a
+        # content type: .html would be served as a page from our domain.
+        for path in ("x.html", "x.svg", "x.m3u8", "x.mp3.exe", "x.mp3 "):
+            e = feed.Episode(
+                guid="x", title="t", published="2026-12-08T10:00:00+00:00", url=f"https://c.example/{path}"
+            )
+            self.assertEqual(feed.episode_filename(e), "2026-12-08-t.mp3", path)
 
 
 UPSTREAM = b"""<?xml version="1.0" encoding="UTF-8"?>
