@@ -76,6 +76,7 @@ from matrilysin.shows import Show, load_shows, without_excluded
 
 STATE_FORMAT = 1
 USER_AGENT = "matrilysin-fetch/0.1"
+MAX_LOG_LINE = 1024  # bytes, with the newline: AGENTS.md's limit
 
 # Six hours is a generous episode. Decoded, that's 8 kHz int16, ~58 MB an hour;
 # downloaded, 6 hours at 320 kbit/s is ~860 MB.
@@ -95,8 +96,20 @@ State = dict[str, Entry]
 
 
 def log(event: str, **fields: object) -> None:
-    """One short JSON object per line: syslog cuts long lines."""
-    print(json.dumps({"event": event, **fields}, separators=(",", ":")), flush=True)
+    """One short JSON object per line: syslog cuts long lines, and a cut line
+    is no longer JSON. Strings from upstream (a guid, ffmpeg's error) can be
+    any length, so the longest is halved, marked with an ellipsis, until the
+    line fits MAX_LOG_LINE."""
+    entry: dict[str, object] = {"event": event, **fields}
+    line = json.dumps(entry, separators=(",", ":"))
+    while len(line) + 1 > MAX_LOG_LINE:  # json.dumps escapes to ASCII: one byte a character
+        longest = max((k for k, v in entry.items() if isinstance(v, str)), key=lambda k: len(str(entry[k])))
+        text = str(entry[longest])
+        if len(text) <= 1:
+            break  # nothing left to cut: too many fields, which is ours to fix
+        entry[longest] = text[: len(text) // 2] + "\u2026"
+        line = json.dumps(entry, separators=(",", ":"))
+    print(line, flush=True)
 
 
 def error_text(err: Exception) -> str:

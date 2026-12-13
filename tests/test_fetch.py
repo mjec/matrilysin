@@ -5,9 +5,11 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import contextlib
 import dataclasses
 import datetime
 import http.client
+import io
 import itertools
 import json
 import os
@@ -55,6 +57,30 @@ def show(**changes: Any) -> shows.Show:
 
 def entry(e: feed.Episode, status: str = "served", **extra: Any) -> fetch.Entry:
     return {"status": status, "episode": dataclasses.asdict(e), **extra}
+
+
+class LogTest(unittest.TestCase):
+    def logged(self, **fields: object) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            fetch.log("served", **fields)
+        return out.getvalue()
+
+    def test_one_json_object_per_line(self) -> None:
+        self.assertEqual(self.logged(show="bb", cuts=2), '{"event":"served","show":"bb","cuts":2}\n')
+
+    def test_long_fields_are_cut_short_so_the_line_fits(self) -> None:
+        # guids and ffmpeg's errors come from upstream, at any length; syslog
+        # cuts long lines, and a cut line is no longer JSON.
+        for guid, error in (("g" * 5000, "e" * 5000), ("\u00e9" * 3000, "x"), ("short", "\u2603" * 900)):
+            with self.subTest(guid=guid[:3], error=error[:3]):
+                line = self.logged(show="bb", guid=guid, error=error, cuts=3)
+                self.assertLessEqual(len(line.encode()), fetch.MAX_LOG_LINE)
+                entry = json.loads(line)
+                self.assertEqual((entry["show"], entry["cuts"]), ("bb", 3))
+                for key, value in (("guid", guid), ("error", error)):
+                    got: str = entry[key]
+                    self.assertTrue(got == value or (got.endswith("\u2026") and value.startswith(got[:-1])), key)
 
 
 class ServedNameTest(unittest.TestCase):
