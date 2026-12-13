@@ -29,20 +29,23 @@ re-run carries on where it stopped. At the end it writes summary.md.
 
 Cue kinds, all optional except that begin and end go together:
 
-  head   pre-roll: cut from the start of the file to the end of the first head cue
-  begin  mid-roll: cut from a begin cue to the next end cue
+  head    pre-roll: cut from the start of the file to the end of the first head cue
+  begin   mid-roll: cut from a begin cue to the next end cue
   end
-  tail   post-roll: cut from the start of a tail cue to the end of the file
+  bumper  mid-roll, for shows whose breaks open and close with the same sting, in
+          place of begin and end: each bumper opens a break or closes the open one
+  tail    post-roll: cut from the start of a tail cue to the end of the file
 
 Head and tail are decided first, and begin/end matches within clear_zone seconds
 of them (after the head, before the tail), or of the file's start and end where
 there is no head or tail cut, are ignored: some shows' intro and outro bumpers
 hold the same sting as their breaks.
 
-Begin and end matches a few seconds apart are one bumper, which can open a break,
-close one, or (when the begin and end clips are the same sting) either. Walking
-through the bumpers in order, one opens a break and the next that can close it
-does, if the break comes out no longer than max_break. Bumpers less than min_gap
+Mid-roll matches a few seconds apart are one bumper. With begin and end clips,
+each bumper either opens a break or closes one: if it matched both clips, the
+stronger match decides, and a note says so. With a bumper clip, each can do
+either. Walking through the bumpers in order, one opens a break and the next that
+can close it does, if the break comes out no longer than max_break. Bumpers less than min_gap
 seconds from another are dropped: real ones are separated by ad breaks or show
 segments, both longer than that. Anything that does not fit (a begin with no
 end, a break longer than max_break, a tail further than max_tail from the end) is
@@ -54,7 +57,8 @@ and loud speech does not. A cue scores thresh or more to count on its own.
 
 The host often talks over the show-side edge of a bumper (the start of a begin
 cue, the end of an end cue), which drags the whole clip's score down. So the
-show-distant quarter of each begin and end clip is matched too, and a quarter
+show-distant quarter of each begin and end clip (both quarters of a bumper
+clip) is matched too, and a quarter
 scoring rescue_thresh or more completes a break whose other cue is strong. Such a
 cut starts (or ends) at the clean quarter, so voiced-over words stay in.
 Needs ffmpeg on PATH.
@@ -80,7 +84,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import scipy.signal as signal
 
-RESULT_FORMAT = 5
+RESULT_FORMAT = 6
 RATE = 8000
 CHUNK_SECONDS = 600  # similarity() works through this much audio at a time
 POOL_SAMPLES = RATE // 100  # find_cue looks for peaks among 10 ms block maxima
@@ -88,12 +92,13 @@ DEFAULT_THRESH = 0.8
 DEFAULT_RESCUE_THRESH = 0.8
 DEFAULT_CLEAR_ZONE = 30
 DEFAULT_MIN_GAP = 30
-MERGE_GAP = 5  # seconds: begin/end matches closer than this are the same bumper
+MERGE_GAP = 5  # seconds: mid-roll matches closer than this are the same bumper
 DEFAULT_EPISODES = 5
 DEFAULT_WINDOW_DAYS = 365
 USER_AGENT = "cue-trial/0.4"
-CUE_KINDS = ("head", "begin", "end", "tail")
-LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "tail": "max_tail"}
+CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
+LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break",
+             "tail": "max_tail"}
 SHOW_KEYS = {"feed", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
 VERDICTS = {
     "g": "good",
@@ -106,6 +111,8 @@ VERDICTS = {
 SHOWS_TOML_EXAMPLE = """\
 # One table per show. Paths are relative to this file. Each cue is optional, but
 # begin and end go together, and each cue needs its limit (seconds, with slack).
+# A show whose breaks open and close with the same sting has one clip for both,
+# bumper = "cues/show-bumper.wav", in place of begin and end.
 [money-stuff]
 feed = "https://example.com/feed.rss"
 head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
@@ -194,6 +201,8 @@ def load_shows(path):
             raise ValueError(f"{where} needs at least one cue: {', '.join(CUE_KINDS)}")
         if ("begin" in t) != ("end" in t):
             raise ValueError(f"{where}: 'begin' and 'end' go together")
+        if "bumper" in t and "begin" in t:
+            raise ValueError(f"{where}: 'bumper' replaces 'begin' and 'end'; set one or the other")
         for k in kinds:
             if LIMIT_FOR[k] not in t:
                 raise ValueError(f"{where}: {k!r} needs {LIMIT_FOR[k]!r}")
@@ -291,7 +300,8 @@ def far_quarter(kind, needle):
     """The show-distant quarter of a begin or end clip, and its offset in samples.
 
     The host talks over the show-side edge of a bumper: the start of a begin cue,
-    the end of an end cue. The other edge is the one that stays clean.
+    the end of an end cue. The other edge is the one that stays clean. A bumper
+    clip has one of each: far_quarter("begin", ...) and far_quarter("end", ...).
     """
     q = needle.size // 4
     if kind == "begin":
@@ -301,32 +311,58 @@ def far_quarter(kind, needle):
 
 @dataclasses.dataclass(frozen=True)
 class Bumper:
-    """Begin/end matches a few seconds apart: one bumper. begin and end are its
-    strongest match of each kind, or None; a bumper with both can open or close
-    a break."""
+    """Mid-roll matches a few seconds apart: one bumper. begin and end_match are the
+    match it opens a break with and the one it closes a break with, or None if it
+    does not. A bumper from a bumper clip has both, the same match."""
     start: float
     end: float
     begin: Match | None
     end_match: Match | None
 
+    @property
+    def role(self):
+        if self.begin and self.end_match:
+            return "bumper"
+        return "begin" if self.begin else "end"
 
-def bumpers(begins, ends, merge_gap=MERGE_GAP):
-    """Group begin and end matches into Bumpers, in time order."""
-    tagged = sorted([(x, "begin") for x in begins] + [(x, "end") for x in ends], key=lambda p: p[0].start)
+
+def grouped(matches, merge_gap=MERGE_GAP):
+    """Group (Match, kind) pairs into lists whose matches are within merge_gap
+    seconds of each other, in time order."""
     groups = []
-    for x, kind in tagged:
-        if groups and x.start - groups[-1]["end"] <= merge_gap:
-            g = groups[-1]
-            g["end"] = max(g["end"], x.end)
+    for x, kind in sorted(matches, key=lambda p: p[0].start):
+        if groups and x.start - max(y.end for y, _ in groups[-1]) <= merge_gap:
+            groups[-1].append((x, kind))
         else:
-            g = {"start": x.start, "end": x.end, "begin": [], "end_match": []}
-            groups.append(g)
-        g["begin" if kind == "begin" else "end_match"].append(x)
+            groups.append([(x, kind)])
+    return groups
 
-    def strongest(ms):
-        return max(ms, key=lambda x: x.score) if ms else None
 
-    return [Bumper(g["start"], g["end"], strongest(g["begin"]), strongest(g["end_match"])) for g in groups]
+def bumpers(begins, ends, notes, merge_gap=MERGE_GAP):
+    """Bumpers from begin and end clip matches, in time order. Each takes one role:
+    a bumper that matched both clips is whichever its strongest match was, noted."""
+    found = []
+    for g in grouped([(x, "begin") for x in begins] + [(x, "end") for x in ends], merge_gap):
+        start, end = g[0][0].start, max(x.end for x, _ in g)
+        best = {k: max((x for x, kind in g if kind == k), key=lambda x: x.score, default=None)
+                for k in ("begin", "end")}
+        role = "begin" if best["end"] is None or (best["begin"] and best["begin"].score >= best["end"].score) else "end"
+        if best["begin"] and best["end"]:
+            notes.append(f"bumper at {fmt_ts(start)} matched begin {best['begin'].score:.2f} and end "
+                         f"{best['end'].score:.2f}; taken as {role}")
+        found.append(Bumper(start, end, best["begin"] if role == "begin" else None,
+                            best["end"] if role == "end" else None))
+    return found
+
+
+def toggles(matches, merge_gap=MERGE_GAP):
+    """Bumpers from bumper clip matches, in time order: each can open or close a
+    break, at its strongest match."""
+    found = []
+    for g in grouped([(x, "bumper") for x in matches], merge_gap):
+        best = max((x for x, _ in g), key=lambda x: x.score)
+        found.append(Bumper(g[0][0].start, max(x.end for x, _ in g), best, best))
+    return found
 
 
 def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh,
@@ -335,7 +371,8 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
 
     matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
     scoring thresh or more count.
-    partials: {"begin"/"end": [Match]} of the show-distant quarters (far_quarter).
+    partials: {"begin"/"end": [Match]} of the show-distant quarters (far_quarter;
+    for a bumper clip, its last quarter is "begin" and its first "end").
     One scoring rescue_thresh or more completes a break whose other cue is a
     strong whole-clip match: within max_break of it, at least min_gap long, not
     reaching past the neighbouring bumper, strongest first. A partial alone never
@@ -347,12 +384,16 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
     in it (or before the file's end), are ignored: some shows' intro and outro
     bumpers hold the same sting as their breaks.
 
-    The rest are grouped into bumpers (see bumpers()). Bumpers less than min_gap
-    seconds from another are dropped. Then, in order: outside a break, a bumper
-    that can begin one does; inside, the next bumper that can end it does, if the
-    break is no longer than max_break. A begin-only bumper inside a break replaces
-    the open begin; a break that would run too long is left in, and a bumper that
-    can also begin starts the next one. That resyncs after a missed bumper.
+    The rest are grouped into bumpers: from begin and end matches each opens or
+    closes a break (see bumpers()), from bumper matches each can do either (see
+    toggles()). Bumpers less than min_gap seconds from another are dropped. Then,
+    in order: outside a break, a bumper that can begin one does; inside, the next
+    bumper that can end it does, if the break is no longer than max_break. A begin
+    inside a break replaces the open one; a break that would run too long is left
+    in, and a bumper clip's bumper starts the next one. That resyncs after a missed
+    bumper. A bumper left without a partner may still be rescued: a begin by an end
+    quarter after it, an end by a begin quarter before it, and a bumper clip's
+    bumper by either, in that order.
 
     Returns (cuts, notes). Anything ambiguous is left in, with a note saying why.
     """
@@ -386,74 +427,86 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
     def clear(x):
         return x.start >= lo_edge and x.end <= hi_edge
 
-    zoned = sum(not clear(x) for k in ("begin", "end") for x in strong.get(k, []))
+    mid = ("bumper",) if "bumper" in strong else ("begin", "end")
+    what = "/".join(mid)
+    zoned = sum(not clear(x) for k in mid for x in strong.get(k, []))
     if zoned:
-        notes.append(f"ignored {zoned} begin/end match(es) within {clear_zone:g} s of the head, tail or file edge")
-    for k in ("begin", "end"):
+        notes.append(f"ignored {zoned} {what} match(es) within {clear_zone:g} s of the head, tail or file edge")
+    for k in mid:
         if k in strong:
             strong[k] = [x for x in strong[k] if clear(x)]
+    for k in ("begin", "end"):
         if k in rescuers:
             rescuers[k] = [x for x in rescuers[k] if clear(x)]
 
-    found = bumpers(strong.get("begin", []), strong.get("end", []))
+    if "bumper" in strong:
+        found = toggles(strong["bumper"])
+    else:
+        found = bumpers(strong.get("begin", []), strong.get("end", []), notes)
     crowded = {i for i in range(len(found)) for j in (i - 1, i + 1)
                if 0 <= j < len(found)
                and max(found[i].start, found[j].start) - min(found[i].end, found[j].end) < min_gap}
     if crowded:
-        notes.append(f"dropped {len(crowded)} begin/end event(s) less than {min_gap:g} s from another")
+        notes.append(f"dropped {len(crowded)} {what} event(s) less than {min_gap:g} s from another")
     events = [b for i, b in enumerate(found) if i not in crowded]
 
     pending = None  # index into events of the bumper that opened the current break
-    lonely = []  # (index, "begin" or "end") of bumpers that found no partner
+    lonely = []  # indexes into events of bumpers that found no partner
     for i, b in enumerate(events):
         if pending is not None and b.end_match:
-            opener = events[pending].begin
-            length = b.end_match.end - opener.start
+            opener = events[pending]
+            length = b.end_match.end - opener.begin.start
             if length <= max_break:
-                cuts.append(Cut(opener.start, b.end_match.end, "break"))
+                cuts.append(Cut(opener.begin.start, b.end_match.end, "break"))
                 pending = None
                 continue
-            notes.append(f"begin at {fmt_ts(opener.start)} to end at {fmt_ts(b.end_match.start)} is "
+            notes.append(f"{opener.role} at {fmt_ts(opener.start)} to {b.role} at {fmt_ts(b.start)} is "
                          f"{length:.0f} s, longer than max_break {max_break} s; left in")
-            pending = None
-            if b.begin:
-                pending = i
+            pending = i if b.begin else None
             continue
         if b.begin:
             if pending is not None:
-                lonely.append((pending, "begin"))
+                lonely.append(pending)
             pending = i
         else:
-            lonely.append((i, "end"))
+            lonely.append(i)
     if pending is not None:
-        lonely.append((pending, "begin"))
+        lonely.append(pending)
 
-    for i, role in sorted(lonely):
+    def rescue_end(i):
+        x = events[i].begin
+        hi = min(x.start + max_break, events[i + 1].start if i + 1 < len(events) else duration)
+        cands = [r for r in rescuers.get("end", [])
+                 if r.start >= x.end and r.end <= hi and r.end - x.start >= min_gap]
+        if not cands:
+            return False
+        r = max(cands, key=lambda c: c.score)
+        cuts.append(Cut(x.start, r.end, "break"))
+        notes.append(f"end rescued at {fmt_ts(r.start)} (first quarter {r.score:.2f}) "
+                     f"for {events[i].role} at {fmt_ts(events[i].start)}")
+        return True
+
+    def rescue_begin(i):
+        x = events[i].end_match
+        lo = max(x.end - max_break, events[i - 1].end if i > 0 else 0.0)
+        cands = [r for r in rescuers.get("begin", [])
+                 if r.start >= lo and r.end <= x.start and x.end - r.start >= min_gap]
+        if not cands:
+            return False
+        r = max(cands, key=lambda c: c.score)
+        cuts.append(Cut(r.start, x.end, "break"))
+        notes.append(f"begin rescued at {fmt_ts(r.start)} (last quarter {r.score:.2f}) "
+                     f"for {events[i].role} at {fmt_ts(events[i].start)}")
+        return True
+
+    for i in sorted(set(lonely)):
         b = events[i]
-        if role == "end":
-            x = b.end_match
-            lo = max(x.end - max_break, events[i - 1].end if i > 0 else 0.0)
-            cands = [r for r in rescuers.get("begin", [])
-                     if r.start >= lo and r.end <= x.start and x.end - r.start >= min_gap]
-            if cands:
-                r = max(cands, key=lambda c: c.score)
-                cuts.append(Cut(r.start, x.end, "break"))
-                notes.append(f"begin rescued at {fmt_ts(r.start)} (last quarter {r.score:.2f}) "
-                             f"for end at {fmt_ts(x.start)}")
-            else:
-                notes.append(f"end at {fmt_ts(x.start)} has no begin; ignored")
-        else:
-            x = b.begin
-            hi = min(x.start + max_break, events[i + 1].start if i + 1 < len(events) else duration)
-            cands = [r for r in rescuers.get("end", [])
-                     if r.start >= x.end and r.end <= hi and r.end - x.start >= min_gap]
-            if cands:
-                r = max(cands, key=lambda c: c.score)
-                cuts.append(Cut(x.start, r.end, "break"))
-                notes.append(f"end rescued at {fmt_ts(r.start)} (first quarter {r.score:.2f}) "
-                             f"for begin at {fmt_ts(x.start)}")
-            else:
-                notes.append(f"begin at {fmt_ts(x.start)} has no end; left in")
+        if (b.begin and rescue_end(i)) or (b.end_match and rescue_begin(i)):
+            continue
+        at = fmt_ts(b.start)
+        notes.append({"begin": f"begin at {at} has no end; left in",
+                      "end": f"end at {at} has no begin; ignored",
+                      "bumper": f"bumper at {at} has no partner; left in"}[b.role])
 
     return sorted(cuts, key=lambda c: c.start), notes
 
@@ -693,7 +746,8 @@ def step_run(show, paths, eps, rerun):
             continue
         if needles is None:
             needles = {k: decode(p) for k, p in show.cues.items()}
-            quarters = {k: far_quarter(k, needles[k])[0] for k in ("begin", "end") if k in needles}
+            quarters = {k: far_quarter(k, needles.get("bumper", needles.get(k)))[0]
+                        for k in ("begin", "end") if k in needles or "bumper" in needles}
         say(f"  Matching: {os.path.basename(paths.episode(e))}")
         previous = read_json(paths.result(e)) if os.path.exists(paths.result(e)) else None
         t0 = time.monotonic()

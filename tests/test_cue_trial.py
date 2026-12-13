@@ -275,25 +275,49 @@ class PlanCutsTest(unittest.TestCase):
                                                             "end": [m(280, 281, 1.0)]})
         self.assertEqual((cuts, notes), ([], []))
 
-    def test_a_bumper_matching_both_clips_is_one_event_that_toggles_the_break(self):
-        # Behind the Bastards: the same sting opens and closes every break, so each
-        # bumper matches both clips, a few times over, within seconds
-        bumpers = [(153, 158), (290, 291), (1718, 1722), (1919, 1923)]
-        begin, end = [], []
-        for e_at, b_at in bumpers:
-            end.append(m(e_at, e_at + 3.35, 0.99))
-            begin += [m(b_at, b_at + 1.7, 0.99), m(b_at + 3, b_at + 4.7, 0.85)]
-        cuts, notes = self.plan(begin=begin, end=end)
-        # a break starts at its opening bumper's strongest begin and ends at its
-        # closing bumper's strongest end
+    def test_a_bumper_clip_opens_and_closes_breaks_in_turn(self):
+        # Behind the Bastards: the same sting opens and closes every break, matching
+        # a few times over within seconds
+        hits = [m(153, 156.35, 0.85), m(158, 161.35, 0.99), m(290, 293.35, 0.99),
+                m(1718, 1721.35, 0.9), m(1722, 1725.35, 0.99), m(1919, 1922.35, 0.99)]
+        cuts, notes = self.plan(bumper=hits)
+        # each bumper is its strongest match
         self.assertEqual(cuts, [c.Cut(158, 293.35, "break"), c.Cut(1722, 1922.35, "break")])
         self.assertEqual(notes, [])
 
     def test_a_missed_bumper_resyncs_at_max_break(self):
         bumpers = [150, 1720, 1920]  # the bumper closing the first break was missed
-        cuts, notes = self.plan(begin=[m(t, t + 2) for t in bumpers], end=[m(t, t + 2) for t in bumpers])
+        cuts, notes = self.plan(bumper=[m(t, t + 2) for t in bumpers])
         self.assertEqual(cuts, [c.Cut(1720, 1922, "break")])
-        self.assertRegex(notes[0], r"begin at 2:30 to end at 28:40 .*longer than max_break 300 s; left in")
+        self.assertRegex(notes[0], r"bumper at 2:30 to bumper at 28:40 .*longer than max_break 300 s; left in")
+
+    def test_a_lone_bumper_is_rescued_as_either_edge(self):
+        # an unpaired bumper tries the closing quarter after it, then the opening
+        # quarter before it
+        cuts, notes = self.plan(bumper=[m(1000, 1003)],
+                                partials={"begin": [m(800, 801, 0.9)], "end": []})
+        self.assertEqual(cuts, [c.Cut(800, 1003, "break")])
+        self.assertRegex(notes[0], r"begin rescued at 13:20 .* for bumper at 16:40")
+
+    def test_a_lone_bumper_with_no_rescue_is_left_in(self):
+        cuts, notes = self.plan(bumper=[m(1000, 1003)])
+        self.assertEqual(cuts, [])
+        self.assertEqual(notes, ["bumper at 16:40 has no partner; left in"])
+
+    def test_a_begin_end_bumper_matching_both_clips_takes_the_stronger_role(self):
+        # Money Stuff's begin and end stings differ but sound alike
+        cuts, notes = self.plan(begin=[m(100, 104, 0.95), m(300, 304, 0.82)],
+                                end=[m(101, 103, 0.85), m(300, 302, 0.97)])
+        self.assertEqual(cuts, [c.Cut(100, 302, "break")])
+        self.assertEqual(notes, ["bumper at 1:40 matched begin 0.95 and end 0.85; taken as begin",
+                                 "bumper at 5:00 matched begin 0.82 and end 0.97; taken as end"])
+
+    def test_a_begin_cannot_close_a_break_nor_an_end_open_one(self):
+        # when each takes one role, end-begin-end can only pair the last two
+        cuts, notes = self.plan(begin=[m(500, 502, 0.9)], end=[m(100, 102), m(499, 501, 0.85), m(700, 702)])
+        self.assertEqual(cuts, [c.Cut(500, 702, "break")])
+        self.assertEqual(notes[0], "bumper at 8:19 matched begin 0.90 and end 0.85; taken as begin")
+        self.assertRegex(notes[1], r"end at 1:40 has no begin")
 
     def test_events_within_min_gap_of_each_other_are_all_dropped(self):
         # two stings 15 s apart: neither is a believable break edge
@@ -422,6 +446,21 @@ class LoadShowsTest(unittest.TestCase):
     def test_a_cue_needs_its_limit(self):
         _, p = self.write('[bb]\nfeed = "f"\nhead = "h.wav"\n')
         with self.assertRaisesRegex(ValueError, r"\[bb\].*'head' needs 'max_head'"):
+            c.load_shows(p)
+
+    def test_bumper_is_one_clip_for_both_edges_of_a_break(self):
+        d, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nmax_break = 300\n')
+        self.assertEqual(c.load_shows(p)["bb"].cues, {"bumper": os.path.join(d, "s.wav")})
+
+    def test_bumper_needs_max_break(self):
+        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\n')
+        with self.assertRaisesRegex(ValueError, r"\[bb\].*'bumper' needs 'max_break'"):
+            c.load_shows(p)
+
+    def test_bumper_replaces_begin_and_end(self):
+        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nend = "e.wav"\n'
+                          'max_break = 300\n')
+        with self.assertRaisesRegex(ValueError, r"\[bb\].*'bumper' replaces 'begin' and 'end'"):
             c.load_shows(p)
 
     def test_begin_and_end_come_together(self):
