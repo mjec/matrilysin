@@ -1,3 +1,3 @@
 # LF everywhere, whatever core.autocrlf says: the repo is developed on
-# Windows and Linux, and deployed on Alpine.
+# Windows and Linux, and deployed on Linux.
 * text=auto eol=lf
