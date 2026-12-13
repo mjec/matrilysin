@@ -34,8 +34,11 @@ Cue kinds, all optional except that begin and end go together:
   end
   tail   post-roll: cut from the start of a tail cue to the end of the file
 
-Anything that does not fit (a begin with no end, a break longer than max_break, a
-tail before the last break) is left in and noted: a missed ad beats cut content.
+Head and tail are decided first, and begin/end matches within clear_zone seconds
+of them (after the head, before the tail) are ignored: some shows' intro and outro
+bumpers hold the same sting as their breaks. Anything that does not fit (a begin
+with no end, a break longer than max_break, a tail further than max_tail from the
+end) is left in and noted: a missed ad beats cut content.
 
 Matching is normalised cross-correlation (cosine similarity, 1.0 = the identical
 waveform) on 8 kHz mono, so a quiet cue under a loud show still scores near 1.0
@@ -73,12 +76,13 @@ RESULT_FORMAT = 4
 RATE = 8000
 DEFAULT_THRESH = 0.8
 DEFAULT_RESCUE_THRESH = 0.8
+DEFAULT_CLEAR_ZONE = 30
 DEFAULT_EPISODES = 5
 DEFAULT_WINDOW_DAYS = 365
 USER_AGENT = "cue-trial/0.4"
 CUE_KINDS = ("head", "begin", "end", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "tail": "max_tail"}
-SHOW_KEYS = {"feed", "thresh", "rescue_thresh", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
+SHOW_KEYS = {"feed", "thresh", "rescue_thresh", "clear_zone", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
 VERDICTS = {
     "g": "good",
     "m": "missed an ad",
@@ -101,6 +105,7 @@ tail = "cues/money-stuff-tail.wav"    # post-roll: this cue to end of file
 max_tail = 240
 # thresh = 0.8                        # minimum similarity for a cue match
 # rescue_thresh = 0.8                 # for the show-distant quarter of a begin/end that completes a break
+# clear_zone = 30                     # seconds after the head and before the tail with no begin/end
 # episodes = 5                        # how many to sample
 """
 
@@ -126,6 +131,7 @@ class Show:
     max_tail: int | None
     thresh: float
     rescue_thresh: float
+    clear_zone: float
     episodes: int
 
 
@@ -191,6 +197,7 @@ def load_shows(path):
             max_tail=t.get("max_tail"),
             thresh=thresh,
             rescue_thresh=rescue_thresh,
+            clear_zone=float(t.get("clear_zone", DEFAULT_CLEAR_ZONE)),
             episodes=int(t.get("episodes", DEFAULT_EPISODES)),
         )
     return shows
@@ -244,7 +251,8 @@ def far_quarter(kind, needle):
     return needle[:q], 0
 
 
-def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh):
+def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh,
+              clear_zone):
     """Turn cue matches into cuts.
 
     matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
@@ -253,6 +261,11 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
     One scoring rescue_thresh or more completes a break whose other cue is a
     strong whole-clip match: within max_break of it, not reaching past the
     neighbouring strong cue, strongest first. A partial alone never cuts.
+
+    The head and tail are decided first. Begin and end matches (and quarters) in
+    the head cut or within clear_zone seconds after it, or within clear_zone
+    seconds before the tail cut or in it, are ignored: some shows' intro and outro
+    bumpers hold the same sting as their breaks.
 
     Returns (cuts, notes). Anything ambiguous is left in, with a note saying why.
     """
@@ -268,6 +281,32 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
         else:
             notes.append(f"head at {fmt_ts(first.start)} ignored: past max_head {max_head} s")
         notes += [f"head at {fmt_ts(h.start)} ignored: only the first head cue counts" for h in rest]
+
+    tail_start = None
+    for t in strong.get("tail", []):
+        if tail_start is not None:
+            notes.append(f"tail at {fmt_ts(t.start)} ignored: already cutting from an earlier tail")
+        elif duration - t.start > max_tail:
+            notes.append(f"tail at {fmt_ts(t.start)} ignored: {duration - t.start:.0f} s from the end, "
+                         f"longer than max_tail {max_tail} s")
+        else:
+            cuts.append(Cut(t.start, duration, "tail"))
+            tail_start = t.start
+
+    head_end = next((c.end for c in cuts if c.kind == "head"), None)
+
+    def clear(x):
+        return ((head_end is None or x.start >= head_end + clear_zone) and
+                (tail_start is None or x.end <= tail_start - clear_zone))
+
+    zoned = sum(not clear(x) for k in ("begin", "end") for x in strong.get(k, []))
+    if zoned:
+        notes.append(f"ignored {zoned} begin/end match(es) within {clear_zone:g} s of the head or tail")
+    for k in ("begin", "end"):
+        if k in strong:
+            strong[k] = [x for x in strong[k] if clear(x)]
+        if k in rescuers:
+            rescuers[k] = [x for x in rescuers[k] if clear(x)]
 
     events = sorted([(x.start, 0, x) for x in strong.get("begin", [])] +
                     [(x.start, 1, x) for x in strong.get("end", [])], key=lambda e: (e[0], e[1]))
@@ -316,20 +355,6 @@ def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh
                              f"for begin at {fmt_ts(x.start)}")
             else:
                 notes.append(f"begin at {fmt_ts(x.start)} has no end; left in")
-
-    last_cut_end = max((c.end for c in cuts), default=0.0)
-    tail_cut = False
-    for t in strong.get("tail", []):
-        if tail_cut:
-            notes.append(f"tail at {fmt_ts(t.start)} ignored: already cutting from an earlier tail")
-        elif t.start < last_cut_end:
-            notes.append(f"tail at {fmt_ts(t.start)} ignored: before the last break")
-        elif duration - t.start > max_tail:
-            notes.append(f"tail at {fmt_ts(t.start)} ignored: {duration - t.start:.0f} s from the end, "
-                         f"longer than max_tail {max_tail} s")
-        else:
-            cuts.append(Cut(t.start, duration, "tail"))
-            tail_cut = True
 
     return sorted(cuts, key=lambda c: c.start), notes
 
@@ -575,6 +600,7 @@ def step_run(show, paths, eps, rerun):
             "format": RESULT_FORMAT,
             "episode": dataclasses.asdict(e),
             "settings": {"cues": show.cues, "thresh": show.thresh, "rescue_thresh": show.rescue_thresh,
+                         "clear_zone": show.clear_zone,
                          "max_head": show.max_head, "max_break": show.max_break, "max_tail": show.max_tail},
             "error": None,
             "verdict": None,
@@ -591,7 +617,7 @@ def step_run(show, paths, eps, rerun):
             matches = {k: ms for k, (ms, _) in found.items()}
             partials = {k: find_cue(hay, q, RATE, show.rescue_thresh)[0] for k, q in quarters.items()}
             cuts, notes = plan_cuts(matches, partials, duration, show.max_head, show.max_break,
-                                    show.max_tail, show.thresh, show.rescue_thresh)
+                                    show.max_tail, show.thresh, show.rescue_thresh, show.clear_zone)
             result.update(
                 duration=duration,
                 matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in matches.items()},

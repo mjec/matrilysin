@@ -124,7 +124,7 @@ class FarQuarterTest(unittest.TestCase):
 
 
 class PlanCutsTest(unittest.TestCase):
-    LIMITS = dict(max_head=120, max_break=300, max_tail=200, thresh=0.8, rescue_thresh=0.8)
+    LIMITS = dict(max_head=120, max_break=300, max_tail=200, thresh=0.8, rescue_thresh=0.8, clear_zone=30)
 
     def plan(self, duration=3000, partials=None, **matches):
         return c.plan_cuts(matches, partials or {}, duration, **self.LIMITS)
@@ -169,11 +169,33 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(cuts, [c.Cut(100, 302, "break"), c.Cut(2900, 3000, "tail")])
         self.assertEqual(notes, [])
 
-    def test_tail_before_the_last_break_is_ignored(self):
+    def test_tail_wins_over_begin_and_end_matches_after_it(self):
+        # the tail is decided first; a begin/end inside it can no longer block it
         cuts, notes = self.plan(duration=1000, begin=[m(900, 904)], end=[m(950, 952)],
                                 tail=[m(850, 853)])
-        self.assertEqual(cuts, [c.Cut(900, 952, "break")])
-        self.assertRegex(notes[0], r"tail at 14:10 ignored: before the last break")
+        self.assertEqual(cuts, [c.Cut(850, 1000, "tail")])
+        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head or tail"])
+
+    def test_begin_and_end_in_the_clear_zone_before_the_tail_are_ignored(self):
+        # Behind the Bastards: the tail bumper also holds the break sting
+        cuts, notes = self.plan(duration=3478, begin=[m(158, 160), m(3318, 3320), m(3320, 3322)],
+                                end=[m(290, 293), m(3319, 3322)], tail=[m(3320, 3325)])
+        self.assertEqual(cuts, [c.Cut(158, 293, "break"), c.Cut(3320, 3478, "tail")])
+        self.assertEqual(notes, ["ignored 3 begin/end match(es) within 30 s of the head or tail"])
+
+    def test_begin_and_end_in_the_clear_zone_after_the_head_are_ignored(self):
+        cuts, notes = self.plan(head=[m(0, 5.5)], begin=[m(3, 5), m(158, 160)], end=[m(30, 33), m(290, 293)])
+        self.assertEqual(cuts, [c.Cut(0, 5.5, "head"), c.Cut(158, 293, "break")])
+        self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head or tail"])
+
+    def test_rescue_quarters_in_the_clear_zone_are_ignored_too(self):
+        cuts, notes = self.plan(duration=1000, end=[m(700, 702)], begin=[], tail=[m(900, 903)],
+                                partials={"end": [m(880, 881, 1.0)], "begin": [m(500, 501, 1.0)]})
+        self.assertEqual(cuts, [c.Cut(500, 702, "break"), c.Cut(900, 1000, "tail")])
+
+    def test_no_clear_zone_without_a_head_or_tail_cut(self):
+        cuts, _ = self.plan(head=[m(500, 503)], begin=[m(510, 512)], end=[m(600, 602)])
+        self.assertEqual(cuts, [c.Cut(510, 602, "break")])
 
     def test_tail_further_than_max_tail_from_the_end_is_ignored(self):
         cuts, notes = self.plan(tail=[m(1000, 1003)])
@@ -313,6 +335,7 @@ class LoadShowsTest(unittest.TestCase):
         self.assertEqual((s.max_head, s.max_break, s.max_tail), (None, 240, 180))
         self.assertEqual(s.thresh, c.DEFAULT_THRESH)
         self.assertEqual(s.rescue_thresh, c.DEFAULT_RESCUE_THRESH)
+        self.assertEqual(s.clear_zone, c.DEFAULT_CLEAR_ZONE)
         self.assertEqual(s.episodes, c.DEFAULT_EPISODES)
 
     def test_a_cue_needs_its_limit(self):
