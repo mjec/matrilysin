@@ -6,7 +6,7 @@ import email.utils
 import os
 import re
 import urllib.parse
-import xml.etree.ElementTree as ET
+from xml.etree import ElementTree
 
 
 @dataclasses.dataclass(frozen=True)
@@ -19,7 +19,7 @@ class Episode:
 
 def parse_feed(xml_bytes: bytes) -> list[Episode]:
     """Episodes with an audio enclosure, newest first."""
-    root = ET.fromstring(xml_bytes)
+    root = ElementTree.fromstring(xml_bytes)
     eps: list[Episode] = []
     for item in root.iter("item"):
         enc = item.find("enclosure")

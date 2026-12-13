@@ -38,8 +38,7 @@ def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> 
     silence score 0.
 
     Works through hay chunk lags at a time, so the float64 working arrays stay the
-    size of one chunk however long the episode: a 4.6-hour episode scored in one
-    go needed over 5 GB.
+    size of one chunk however long the episode.
     """
     needle64 = np.asarray(needle, dtype=np.float64)
     n = needle64.size
