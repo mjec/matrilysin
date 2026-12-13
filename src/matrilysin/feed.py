@@ -1,12 +1,49 @@
-"""Podcast feeds: the episodes in one, and a file name for each."""
+"""Podcast feeds: the episodes in one, a file name for each, and the feed we
+serve in place of the upstream one.
+
+rewrite_feed's rules: a podcast app must only ever reach our cut audio.
+
+- Only the items we serve stay, in upstream order: filtered, unprocessed and
+  pruned episodes are gone.
+- Each item's enclosure points at our file, with its length; extra enclosures
+  go. itunes:duration is the cut file's. An item with no guid gets its upstream
+  enclosure URL as one, since that was its identity.
+- Other routes to the uncut audio (media:content, media:group,
+  podcast:alternateEnclosure) go, and so does metadata timed against it
+  (chapters, transcripts, soundbites), which no longer lines up.
+- The channel gets itunes:block Yes, so directories don't list it, and loses its
+  links back upstream: itunes:new-feed-url (apps would move subscribers back)
+  and atom:link (self, hub and paging links).
+- Namespace prefixes stay as upstream wrote them: some apps match them literally.
+"""
 
 import dataclasses
 import datetime
 import email.utils
+import io
 import os
 import re
 import urllib.parse
+from collections.abc import Mapping
 from xml.etree import ElementTree
+
+ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
+ATOM = "http://www.w3.org/2005/Atom"
+MEDIA = "http://search.yahoo.com/mrss/"
+PODCAST = "https://podcastindex.org/namespace/1.0"
+PSC = "http://podlove.org/simple-chapters"
+
+DROP_FROM_ITEM = {
+    f"{{{MEDIA}}}content",
+    f"{{{MEDIA}}}group",
+    f"{{{PODCAST}}}alternateEnclosure",
+    f"{{{PODCAST}}}chapters",
+    f"{{{PODCAST}}}transcript",
+    f"{{{PODCAST}}}soundbite",
+    f"{{{PSC}}}chapters",
+}
+# itunes:block goes too, and comes back as Yes.
+DROP_FROM_CHANNEL = {f"{{{ITUNES}}}new-feed-url", f"{{{ATOM}}}link", f"{{{ITUNES}}}block"}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -15,6 +52,20 @@ class Episode:
     title: str
     published: str  # ISO 8601
     url: str
+
+
+@dataclasses.dataclass(frozen=True)
+class Served:
+    """An episode as we serve it."""
+
+    url: str
+    length: int  # bytes
+    duration: float  # seconds
+
+
+def item_guid(item: ElementTree.Element, url: str) -> str:
+    """An item's guid, or its enclosure URL if it has none."""
+    return (item.findtext("guid") or url).strip()
 
 
 def parse_feed(xml_bytes: bytes) -> list[Episode]:
@@ -27,7 +78,7 @@ def parse_feed(xml_bytes: bytes) -> list[Episode]:
         if not url:
             continue
         title = (item.findtext("title") or "").strip()
-        guid = (item.findtext("guid") or url).strip()
+        guid = item_guid(item, url)
         pub = item.findtext("pubDate")
         published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
         if published.tzinfo is None:
@@ -44,3 +95,60 @@ def episode_filename(ep: Episode) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
     ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower() or ".mp3"
     return f"{date}-{slug}{ext}"
+
+
+def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
+    """The feed to serve in place of xml_bytes, with only the items served names
+    (by item_guid). See this module's docstring for the rules."""
+    # ElementTree names namespaces ns0, ns1... unless they are registered, and
+    # the registry is global: register the feed's own prefixes before writing.
+    for prefix, uri in namespaces(xml_bytes):
+        if prefix and not re.fullmatch(r"ns\d+", prefix):
+            ElementTree.register_namespace(prefix, uri)
+    root = ElementTree.fromstring(xml_bytes)
+    channel = root.find("channel")
+    if channel is None:
+        raise ValueError("feed has no channel")
+    for el in list(channel):
+        if el.tag in DROP_FROM_CHANNEL:
+            channel.remove(el)
+        elif el.tag == "item":
+            enc = el.find("enclosure")
+            url = enc.get("url") if enc is not None else None
+            s = served.get(item_guid(el, url)) if url else None
+            if s is None:
+                channel.remove(el)
+            else:
+                serve_item(el, s)
+    first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
+    block = ElementTree.Element(f"{{{ITUNES}}}block")
+    block.text = "Yes"
+    channel.insert(first_item, block)
+    ElementTree.indent(root)  # added and removed elements leave ragged whitespace
+    return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def serve_item(item: ElementTree.Element, served: Served) -> None:
+    enclosures = item.findall("enclosure")
+    for el in [*enclosures[1:], *(el for el in item if el.tag in DROP_FROM_ITEM)]:
+        item.remove(el)
+    if item.find("guid") is None:
+        # Its identity was its enclosure URL, about to change: keep it as a guid.
+        guid = ElementTree.SubElement(item, "guid", isPermaLink="false")
+        guid.text = item_guid(item, enclosures[0].get("url", ""))
+    enclosures[0].set("url", served.url)
+    enclosures[0].set("length", str(served.length))
+    duration = item.find(f"{{{ITUNES}}}duration")
+    if duration is None:
+        duration = ElementTree.SubElement(item, f"{{{ITUNES}}}duration")
+    duration.text = hms(served.duration)
+
+
+def hms(seconds: float) -> str:
+    s = round(seconds)
+    return f"{s // 3600:02}:{s // 60 % 60:02}:{s % 60:02}"
+
+
+def namespaces(xml_bytes: bytes) -> list[tuple[str, str]]:
+    """Each (prefix, uri) the document declares."""
+    return [ns for _, ns in ElementTree.iterparse(io.BytesIO(xml_bytes), events=("start-ns",))]

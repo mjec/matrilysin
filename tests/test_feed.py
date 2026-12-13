@@ -1,10 +1,12 @@
-"""Tests for feed parsing and episode file names.
+"""Tests for feed parsing, rewriting and episode file names.
 
 Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
 import unittest
+from typing import ClassVar
+from xml.etree import ElementTree
 
 from matrilysin import feed
 
@@ -64,6 +66,138 @@ class EpisodeFilenameTest(unittest.TestCase):
         name = feed.episode_filename(e)
         self.assertTrue(name.endswith(".mp3"))
         self.assertLessEqual(len(name), 80)
+
+
+UPSTREAM = b"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0"
+     xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
+     xmlns:atom="http://www.w3.org/2005/Atom"
+     xmlns:media="http://search.yahoo.com/mrss/"
+     xmlns:podcast="https://podcastindex.org/namespace/1.0"
+     xmlns:psc="http://podlove.org/simple-chapters">
+<channel>
+  <title>Show</title>
+  <atom:link href="https://upstream.example/rss" rel="self" type="application/rss+xml"/>
+  <atom:link href="https://pubsubhubbub.example/" rel="hub"/>
+  <itunes:new-feed-url>https://upstream.example/new-rss</itunes:new-feed-url>
+  <itunes:block>no</itunes:block>
+  <itunes:author>Host</itunes:author>
+  <item>
+    <title>Served, with everything</title>
+    <guid isPermaLink="false">abc-1</guid>
+    <pubDate>Mon, 01 Dec 2026 10:00:00 +0000</pubDate>
+    <enclosure url="https://cdn.example/a.mp3?tracking=1" length="111" type="audio/mpeg"/>
+    <enclosure url="https://cdn.example/a-again.mp3" length="112" type="audio/mpeg"/>
+    <itunes:duration>47:00</itunes:duration>
+    <itunes:episode>12</itunes:episode>
+    <media:content url="https://cdn.example/a.mp3" type="audio/mpeg"/>
+    <media:group><media:content url="https://cdn.example/a-hi.mp3"/></media:group>
+    <podcast:alternateEnclosure type="audio/opus"><podcast:source uri="https://cdn.example/a.opus"/></podcast:alternateEnclosure>
+    <podcast:chapters url="https://cdn.example/a.json" type="application/json+chapters"/>
+    <podcast:transcript url="https://cdn.example/a.vtt" type="text/vtt"/>
+    <podcast:soundbite startTime="60" duration="30"/>
+    <psc:chapters version="1.2"><psc:chapter start="00:10:00" title="Two"/></psc:chapters>
+  </item>
+  <item>
+    <title>Not served</title>
+    <guid>abc-2</guid>
+    <pubDate>Mon, 08 Dec 2026 10:00:00 +0000</pubDate>
+    <enclosure url="https://cdn.example/b.mp3" length="222" type="audio/mpeg"/>
+  </item>
+  <item>
+    <title>Served, no guid, no duration</title>
+    <pubDate>Tue, 09 Dec 2026 10:00:00 +0000</pubDate>
+    <enclosure url="https://cdn.example/c.mp3" length="333" type="audio/mpeg"/>
+  </item>
+</channel>
+</rss>
+"""
+
+NS = {
+    "itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd",
+    "atom": "http://www.w3.org/2005/Atom",
+    "media": "http://search.yahoo.com/mrss/",
+    "podcast": "https://podcastindex.org/namespace/1.0",
+    "psc": "http://podlove.org/simple-chapters",
+}
+
+
+class RewriteFeedTest(unittest.TestCase):
+    SERVED: ClassVar[dict[str, feed.Served]] = {
+        "abc-1": feed.Served(url="https://ours.example/show/a.mp3", length=100, duration=2400.4),
+        # parse_feed's guid for an item with none is its enclosure URL.
+        "https://cdn.example/c.mp3": feed.Served(url="https://ours.example/show/c.mp3", length=300, duration=3725),
+    }
+
+    def setUp(self) -> None:
+        self.xml = feed.rewrite_feed(UPSTREAM, self.SERVED)
+        channel = ElementTree.fromstring(self.xml).find("channel")
+        assert channel is not None
+        self.channel = channel
+        self.items = channel.findall("item")
+
+    def test_keeps_only_served_items_in_upstream_order(self) -> None:
+        self.assertEqual(
+            [i.findtext("title") for i in self.items], ["Served, with everything", "Served, no guid, no duration"]
+        )
+
+    def test_enclosures_point_at_our_files(self) -> None:
+        self.assertEqual(
+            [
+                (e.get("url"), e.get("length"), e.get("type"))
+                for i in self.items
+                if (e := i.find("enclosure")) is not None
+            ],
+            [
+                ("https://ours.example/show/a.mp3", "100", "audio/mpeg"),
+                ("https://ours.example/show/c.mp3", "300", "audio/mpeg"),
+            ],
+        )
+
+    def test_only_one_enclosure_per_item(self) -> None:
+        self.assertEqual([len(i.findall("enclosure")) for i in self.items], [1, 1])
+
+    def test_duration_is_the_cut_files_set_or_added(self) -> None:
+        self.assertEqual([i.findtext("itunes:duration", namespaces=NS) for i in self.items], ["00:40:00", "01:02:05"])
+
+    def test_item_metadata_that_is_not_about_timing_or_audio_stays(self) -> None:
+        self.assertEqual(self.items[0].findtext("itunes:episode", namespaces=NS), "12")
+        self.assertEqual(self.items[0].findtext("guid"), "abc-1")
+
+    def test_other_routes_to_the_audio_and_timed_metadata_are_dropped(self) -> None:
+        for tag in (
+            "media:content",
+            "media:group",
+            "podcast:alternateEnclosure",
+            "podcast:chapters",
+            "podcast:transcript",
+            "podcast:soundbite",
+            "psc:chapters",
+        ):
+            with self.subTest(tag):
+                self.assertEqual(self.items[0].findall(tag, namespaces=NS), [])
+
+    def test_channel_is_blocked_and_loses_links_back_upstream(self) -> None:
+        self.assertEqual([b.text for b in self.channel.findall("itunes:block", namespaces=NS)], ["Yes"])
+        self.assertIsNone(self.channel.find("itunes:new-feed-url", namespaces=NS))
+        self.assertEqual(self.channel.findall("atom:link", namespaces=NS), [])
+        self.assertEqual(self.channel.findtext("itunes:author", namespaces=NS), "Host")
+
+    def test_keeps_the_feeds_namespace_prefixes(self) -> None:
+        self.assertIn(b"<itunes:block>Yes</itunes:block>", self.xml)
+        self.assertNotIn(b"ns0:", self.xml)
+
+    def test_parse_feed_reads_it_back(self) -> None:
+        self.assertEqual(
+            {e.guid: e.url for e in feed.parse_feed(self.xml)},
+            {k: s.url for k, s in self.SERVED.items()},
+        )
+
+    def test_serving_nothing_leaves_an_empty_channel(self) -> None:
+        channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, {})).find("channel")
+        assert channel is not None
+        self.assertEqual(channel.findall("item"), [])
+        self.assertEqual(channel.findtext("title"), "Show")
 
 
 if __name__ == "__main__":
