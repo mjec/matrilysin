@@ -40,7 +40,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy import signal
 
-from matrilysin import match, plan, trial
+from matrilysin import audio, match, plan
 
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -48,7 +48,7 @@ MAX_TICKS = 24
 # Label at most one peak per series in this many seconds: a rhythmic bumper also
 # scores well a beat either side of its real position, which would bury the label.
 LABEL_SPACING_S = 10
-# Scores of any float type: trial's float32, or a test's float64.
+# Scores of any float type: match's float32, or a test's float64.
 Floats = npt.NDArray[np.floating[Any]]
 
 
@@ -276,10 +276,10 @@ def main() -> None:
     fmt = output_format(out)
     bucket = args.bucket or default_bucket(fmt)
     try:
-        hay = trial.decode(args.episode)
+        hay = audio.decode(args.episode)
         series: list[Series] = []
         for path in args.cues:
-            name, needle = os.path.basename(path), trial.decode(path)
+            name, needle = os.path.basename(path), audio.decode(path)
             clips = [(name, needle)]
             if args.quarters:
                 q = needle.size // 4

@@ -35,21 +35,16 @@ import datetime
 import json
 import os
 import re
-import shlex
 import shutil
-import subprocess
 import sys
-import tempfile
 import time
 import tomllib
 import urllib.request
 from collections.abc import Collection, Iterable
 from typing import Any, cast
 
-import numpy as np
-import numpy.typing as npt
-
 from matrilysin import plan
+from matrilysin.audio import decode, write_cut, write_snippet
 from matrilysin.feed import Episode, episode_filename, parse_feed
 from matrilysin.match import DEFAULT_THRESH, RATE, Audio, far_quarter, find_cue
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments, plan_cuts
@@ -204,46 +199,6 @@ def pick_spread(episodes: list[Episode], n: int, window_days: int) -> list[Episo
         return pool[:1]
     last = len(pool) - 1
     return [pool[round(i * last / (n - 1))] for i in range(n)]
-
-
-# ---------------------------------------------------------------- audio
-
-
-def decode(path: str) -> npt.NDArray[np.int16]:
-    """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
-    audio. Kept as int16, a quarter of float64's size; similarity() converts a
-    chunk at a time."""
-    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-vn",
-                        "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"],
-                       capture_output=True, check=False)
-    if p.returncode != 0:
-        raise RuntimeError(f"ffmpeg could not decode {path}: {p.stderr.decode(errors='replace').strip()}")
-    return np.frombuffer(p.stdout, np.int16)
-
-
-def ffmpeg(*args: str) -> None:
-    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args],
-                       capture_output=True, text=True, check=False)
-    if p.returncode != 0:
-        raise RuntimeError(f"ffmpeg {shlex.join(args)} failed: {p.stderr.strip()}")
-
-
-def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
-    """Stream-copy the keep segments into dest (no re-encode)."""
-    quoted = "'" + os.path.abspath(src).replace("'", "'\\''") + "'"
-    lines = ["ffconcat version 1.0"]
-    for start, end in keep:
-        lines += [f"file {quoted}", f"inpoint {start:.3f}", f"outpoint {end:.3f}"]
-    with tempfile.NamedTemporaryFile("w", suffix=".ffconcat", delete=False) as f:
-        f.write("\n".join(lines) + "\n")
-    try:
-        ffmpeg("-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest)
-    finally:
-        os.remove(f.name)
-
-
-def write_snippet(src: str, dest: str, start: float, end: float) -> None:
-    ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest)
 
 
 # ---------------------------------------------------------------- interaction
