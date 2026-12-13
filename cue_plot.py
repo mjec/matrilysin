@@ -11,13 +11,28 @@ its own quarters (--quarters adds the first and last quarter of each cue).
     uv run cue_plot.py episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
 
 Each series is the normalised cross-correlation score (see cue_trial.similarity)
-at every lag, reduced to the maximum per bucket (default 1 s) so a narrow peak is
-never lost to downsampling. The HTML (the default) has a checkbox per series to
-show or hide it; -o something.svg writes the bare SVG instead. Open either in any
-browser. Needs ffmpeg on PATH.
+at every lag, reduced to the maximum per bucket so a narrow peak is never lost to
+downsampling.
+
+The HTML (the default) is one self-contained interactive page, its script inlined
+from cue_plot.js, with scores at 0.05 s resolution:
+
+  - drag across the chart to zoom to that range; the wheel zooms around the
+    cursor and shift+wheel pans; double-click or 0 resets; Backspace goes back
+  - the overview strip shows the whole episode: drag its window to pan, drag
+    the window's edges to resize it, click elsewhere to jump there
+  - drag the red threshold line to move it: peaks and the peak list follow
+  - click a peak in the list to zoom to it; hover the chart for every series'
+    score at that moment; alt-click a series to show only that one
+  - the view and threshold are kept in the URL, so a reload keeps your place
+
+-o something.svg writes a static SVG instead, at 1 s resolution. Open either in
+any browser. Needs ffmpeg on PATH.
 """
 import argparse
+import base64
 import html
+import json
 import os
 import shutil
 import sys
@@ -32,6 +47,10 @@ import cue_trial  # noqa: E402
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
 MAX_TICKS = 24
+# Label at most one peak per series in this many seconds: a rhythmic bumper also
+# scores well a beat either side of its real position, which would bury the label.
+LABEL_SPACING_S = 10
+PAGE_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "cue_plot.js")
 
 
 @dataclass(frozen=True)
@@ -39,6 +58,7 @@ class Series:
     label: str
     ys: list  # score per bucket
     peaks: list  # [(seconds, score)] of peaks at or above the threshold
+    spacing_s: float = LABEL_SPACING_S  # the page keeps one peak per this many seconds
 
 
 # ---------------------------------------------------------------- pure logic
@@ -119,54 +139,103 @@ def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):
     return "\n".join(out) + "\n"
 
 
-HTML_TEMPLATE = """<!DOCTYPE html>
+def encode_scores(ys):
+    """Scores as base64 bytes, 0..1 in steps of 1/255: compact enough to inline
+    an hour of 0.05 s buckets (about 100 KB a series) and finer than the eye."""
+    q = np.rint(np.clip(np.asarray(ys, dtype=np.float64), 0.0, 1.0) * 255).astype(np.uint8)
+    return base64.b64encode(q.tobytes()).decode("ascii")
+
+
+def default_bucket(fmt):
+    """Seconds per point: fine for the zoomable page, coarse for a static SVG."""
+    return 0.05 if fmt == "html" else 1.0
+
+
+PAGE_TEMPLATE = """<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{title}: cue scores</title>
+<title>@TITLE@: cue scores</title>
 <style>
-  body {{ font-family: sans-serif; margin: 1em; }}
-  h1 {{ font-size: 1.1em; font-weight: normal; }}
-  #toggles {{ display: flex; flex-wrap: wrap; gap: 0.4em 1.2em; align-items: center; margin-bottom: 0.6em; }}
-  #toggles label {{ display: inline-flex; align-items: center; gap: 0.35em; cursor: pointer; }}
-  .swatch {{ display: inline-block; width: 1.6em; height: 0.3em; }}
-  svg {{ max-width: 100%; height: auto; }}
+  body { font-family: sans-serif; margin: 1em; color: #222; }
+  h1 { font-size: 1.1em; font-weight: normal; margin: 0 0 0.3em; }
+  .help { color: #666; font-size: 0.85em; margin: 0 0 0.6em; }
+  .bar { display: flex; flex-wrap: wrap; gap: 0.4em 1em; align-items: center; margin-bottom: 0.5em; }
+  #toggles label { display: inline-flex; align-items: center; gap: 0.35em; cursor: pointer; }
+  .swatch { display: inline-block; width: 1.6em; height: 0.3em; flex: none; }
+  #viewinfo { font-variant-numeric: tabular-nums; color: #444; }
+  .layout { display: flex; gap: 1em; align-items: flex-start; }
+  .charts { flex: 1; min-width: 0; }
+  .charts canvas { display: block; touch-action: none; user-select: none; }
+  #overview { margin-top: 6px; }
+  #peaks { width: 18em; flex: none; max-height: 640px; overflow-y: auto; font-size: 0.85em; }
+  #peaks section { margin-bottom: 0.8em; }
+  #peaks section.hidden { opacity: 0.4; }
+  .peak-head { display: flex; align-items: center; gap: 0.4em; font-weight: bold; }
+  .peak-stats { color: #666; margin: 0.15em 0 0.3em; }
+  .peak-list { display: flex; flex-wrap: wrap; gap: 0.25em; }
+  .peak-list button { font: inherit; font-variant-numeric: tabular-nums; padding: 0.1em 0.4em; cursor: pointer; }
+  #tooltip { position: absolute; pointer-events: none; background: rgba(255, 255, 255, 0.95);
+             border: 1px solid #bbb; border-radius: 4px; padding: 0.3em 0.5em; font-size: 0.8em;
+             box-shadow: 0 1px 4px rgba(0, 0, 0, 0.15); }
+  .tip-time { font-weight: bold; margin-bottom: 0.2em; }
+  .tip-row { display: flex; align-items: center; gap: 0.4em; }
+  .tip-row b { margin-left: auto; padding-left: 1em; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
-<h1>{title}: cue match score over time</h1>
-<div id="toggles">
-<button type="button" data-set="all">all</button>
-<button type="button" data-set="none">none</button>
-{toggles}
+<h1>@TITLE@: cue match score over time</h1>
+<p class="help">Drag across the chart to zoom &middot; wheel zooms, shift+wheel pans &middot;
+double-click or 0 resets &middot; Backspace goes back &middot; &larr;/&rarr; pan &middot;
+drag the red line to move the threshold (t resets it) &middot; drag or resize the window in the strip below
+&middot; click a peak to jump to it &middot; alt-click a series to show only that one</p>
+<div class="bar">
+  <button type="button" id="back">back</button>
+  <button type="button" id="reset">whole episode</button>
+  <button type="button" id="thresh-reset">reset threshold</button>
+  <span id="viewinfo"></span>
 </div>
-{svg}
+<div class="bar" id="toggles">
+  <button type="button" id="all">all</button>
+  <button type="button" id="none">none</button>
+</div>
+<div class="layout">
+  <div class="charts">
+    <canvas id="main"></canvas>
+    <canvas id="overview"></canvas>
+  </div>
+  <div id="peaks"></div>
+</div>
+<div id="tooltip" hidden></div>
+<script type="application/json" id="cue-data">@PAYLOAD@</script>
 <script>
-  const boxes = [...document.querySelectorAll("#toggles input")];
-  const show = (box) => {{
-    document.getElementById(box.dataset.series).style.display = box.checked ? "" : "none";
-  }};
-  boxes.forEach((box) => box.addEventListener("change", () => show(box)));
-  document.querySelectorAll("#toggles button").forEach((button) =>
-    button.addEventListener("click", () => boxes.forEach((box) => {{
-      box.checked = button.dataset.set === "all";
-      show(box);
-    }})));
+@SCRIPT@
 </script>
 </body>
 </html>
 """
 
 
-def build_html(series, bucket_s, thresh, title):
-    """A page with the SVG inline and a checkbox per series to show or hide it."""
-    toggles = "\n".join(
-        f'<label><input type="checkbox" data-series="series-{i}" checked>'
-        f'<span class="swatch" style="background: {PALETTE[i % len(PALETTE)]}"></span>'
-        f"{html.escape(s.label)}</label>"
-        for i, s in enumerate(series))
-    return HTML_TEMPLATE.format(title=html.escape(title), toggles=toggles,
-                                svg=build_svg(series, bucket_s, thresh, legend=False))
+def build_html(series, bucket_s, thresh, title, duration=None):
+    """One self-contained interactive page: the scores inline as JSON, and
+    cue_plot.js inline as its script."""
+    if duration is None:
+        duration = max((len(s.ys) for s in series), default=1) * bucket_s
+    payload = {
+        "title": title,
+        "bucket_s": bucket_s,
+        "thresh": thresh,
+        "duration": duration,
+        "series": [{"label": s.label, "colour": PALETTE[i % len(PALETTE)], "spacing_s": s.spacing_s,
+                    "scores": encode_scores(s.ys)} for i, s in enumerate(series)],
+    }
+    # "<\/" is still "</" to JSON, but can't close the script element early.
+    data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    with open(PAGE_SCRIPT, encoding="utf-8") as f:
+        script = f.read()
+    return (PAGE_TEMPLATE.replace("@TITLE@", html.escape(title))
+            .replace("@PAYLOAD@", data)
+            .replace("@SCRIPT@", script))
 
 
 def output_format(path):
@@ -177,16 +246,12 @@ def output_format(path):
 # ---------------------------------------------------------------- audio
 
 
-# Label at most one peak per series in this many seconds: a rhythmic bumper also
-# scores well a beat either side of its real position, which would bury the label.
-LABEL_SPACING_S = 10
-
-
 def cue_series(hay, label, needle, bucket_s, thresh):
     score = cue_trial.similarity(hay, needle)
     spacing = max(needle.size, LABEL_SPACING_S * cue_trial.RATE)
-    return Series(label, bucket_max(score, round(bucket_s * cue_trial.RATE)).tolist(),
-                  peaks_above(score, cue_trial.RATE, thresh, spacing))
+    return Series(label, bucket_max(score, max(1, round(bucket_s * cue_trial.RATE))).tolist(),
+                  peaks_above(score, cue_trial.RATE, thresh, spacing),
+                  spacing_s=spacing / cue_trial.RATE)
 
 
 def main():
@@ -197,16 +262,19 @@ def main():
                     help="also plot the first and last quarter of each cue")
     ap.add_argument("--thresh", type=float, default=cue_trial.DEFAULT_THRESH,
                     help="threshold line, and the floor for labelled peaks (default: %(default)s)")
-    ap.add_argument("--bucket", type=float, default=1.0,
-                    help="seconds per plotted point; the max score in each is kept (default: %(default)s)")
+    ap.add_argument("--bucket", type=float,
+                    help="seconds per plotted point; the max score in each is kept "
+                         "(default: 0.05 for HTML, 1 for SVG)")
     ap.add_argument("-o", "--output",
-                    help="file to write: .svg for a bare SVG, otherwise HTML with toggles "
+                    help="file to write: .svg for a static SVG, otherwise the interactive HTML page "
                          "(default: <episode stem>-cues.html here)")
     args = ap.parse_args()
 
     if not shutil.which("ffmpeg"):
         sys.exit("ffmpeg is not on PATH: decoding needs it.")
     out = args.output or os.path.splitext(os.path.basename(args.episode))[0] + "-cues.html"
+    fmt = output_format(out)
+    bucket = args.bucket or default_bucket(fmt)
     try:
         hay = cue_trial.decode(args.episode)
         series = []
@@ -218,14 +286,15 @@ def main():
                 clips += [(f"{name} first ¼", needle[:q]), (f"{name} last ¼", needle[needle.size - q:])]
             for label, clip in clips:
                 print(f"matching {label}", flush=True)
-                series.append(cue_series(hay, label, clip, args.bucket, args.thresh))
+                series.append(cue_series(hay, label, clip, bucket, args.thresh))
     except RuntimeError as err:
         sys.exit(str(err))
     with open(out, "w", encoding="utf-8") as f:
-        if output_format(out) == "svg":
-            f.write(build_svg(series, args.bucket, args.thresh))
+        if fmt == "svg":
+            f.write(build_svg(series, bucket, args.thresh))
         else:
-            f.write(build_html(series, args.bucket, args.thresh, os.path.basename(args.episode)))
+            f.write(build_html(series, bucket, args.thresh, os.path.basename(args.episode),
+                               duration=hay.size / cue_trial.RATE))
     print(f"wrote {out}")
     for s in series:
         print(f"  {s.label}: " + (", ".join(f"{cue_trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))

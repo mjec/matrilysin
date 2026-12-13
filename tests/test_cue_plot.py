@@ -1,9 +1,14 @@
 """Tests for cue_plot's bucketing, ticks, SVG and HTML building.
 
+The page's own logic is tested in cue_plot.test.js (see test_cue_plot_js.py).
+
 Run from the repository root:
     uv run --with numpy --with scipy python -m unittest discover -s scripts/cue-trial/tests -v
 """
+import base64
+import json
 import os
+import re
 import sys
 import unittest
 import xml.etree.ElementTree as ET
@@ -100,26 +105,54 @@ class BuildSvgTest(unittest.TestCase):
         self.assertIn("0:02 1.00", [x.text for x in g0.iter(SVG + "text")])
 
 
+class EncodeScoresTest(unittest.TestCase):
+    def test_round_trips_to_within_half_a_step_and_clips_to_0_1(self):
+        ys = [0.0, 0.5, 0.123, 1.0, -0.3, 1.2]
+        raw = base64.b64decode(p.encode_scores(ys))
+        back = [b / 255 for b in raw]
+        self.assertEqual(len(back), len(ys))
+        for got, want in zip(back, [0.0, 0.5, 0.123, 1.0, 0.0, 1.0]):
+            self.assertAlmostEqual(got, want, delta=0.5 / 255)
+
+
+def payload_of(doc):
+    m = re.search(r'<script type="application/json" id="cue-data">(.*?)</script>', doc, re.S)
+    return m.group(1)
+
+
 class BuildHtmlTest(unittest.TestCase):
     def build(self):
-        series = [p.Series("begin.wav", [0.0, 1.0], [(1.0, 1.0)]),
-                  p.Series("a&b<c>.wav", [0.2, 0.1], [])]
-        return p.build_html(series, bucket_s=1.0, thresh=0.8, title="ep<1>.mp3")
+        series = [p.Series("begin.wav", [0.0, 1.0], [(1.0, 1.0)], spacing_s=12.0),
+                  p.Series("a&b</script><c>.wav", [0.2, 0.1], [])]
+        return p.build_html(series, bucket_s=0.05, thresh=0.8, title="ep<1>.mp3", duration=0.1)
 
-    def test_embeds_the_svg_and_one_checked_toggle_per_series(self):
+    def test_is_one_page_with_the_payload_and_the_script_inlined(self):
         doc = self.build()
         self.assertTrue(doc.startswith("<!DOCTYPE html>"))
-        self.assertEqual(doc.count("<svg "), 1)
-        self.assertEqual(doc.count('type="checkbox"'), 2)
-        self.assertEqual(doc.count(" checked"), 2)
-        self.assertIn('data-series="series-0"', doc)
-        self.assertIn('data-series="series-1"', doc)
+        self.assertIn("CuePlot", doc)  # cue_plot.js, inlined
+        self.assertNotIn("<script src", doc)
+        self.assertNotIn("<link", doc)
 
-    def test_labels_and_title_are_escaped(self):
+    def test_payload_carries_each_series(self):
+        data = json.loads(payload_of(self.build()))
+        self.assertEqual((data["title"], data["bucket_s"], data["thresh"], data["duration"]),
+                         ("ep<1>.mp3", 0.05, 0.8, 0.1))
+        labels = [s["label"] for s in data["series"]]
+        self.assertEqual(labels, ["begin.wav", "a&b</script><c>.wav"])
+        self.assertEqual([s["spacing_s"] for s in data["series"]], [12.0, p.LABEL_SPACING_S])
+        self.assertEqual(len({s["colour"] for s in data["series"]}), 2)
+        self.assertEqual(list(base64.b64decode(data["series"][0]["scores"])), [0, 255])
+
+    def test_payload_cannot_close_its_script_tag_and_title_is_escaped(self):
         doc = self.build()
-        self.assertIn("a&amp;b&lt;c&gt;.wav", doc)
-        self.assertIn("ep&lt;1&gt;.mp3", doc)
-        self.assertNotIn("<c>", doc)
+        self.assertNotIn("</", payload_of(doc))
+        self.assertIn("<title>ep&lt;1&gt;.mp3", doc)
+
+
+class DefaultBucketTest(unittest.TestCase):
+    def test_fine_for_html_and_coarse_for_svg(self):
+        self.assertEqual(p.default_bucket("html"), 0.05)
+        self.assertEqual(p.default_bucket("svg"), 1.0)
 
 
 class OutputFormatTest(unittest.TestCase):
