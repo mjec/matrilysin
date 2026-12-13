@@ -24,7 +24,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
   episode audio, and the peaks that count as matches.
 - `plan.py`: the cut planner, from matches to cuts. Its docstring is the spec.
 - `feed.py`: parsing a podcast feed into episodes.
-- `audio.py`: the ffmpeg calls, to decode and to stream-copy cuts.
+- `audio.py`: the ffprobe and ffmpeg calls, to check a file is an episode's
+  audio, to decode, and to stream-copy cuts.
 - `breaks.py`: one episode's breaks: decode the cue clips once, then match
   them against an episode's samples and plan its cuts. No files.
 - `shows.py`: shows.toml, the per-show config: loading, validation, defaults
@@ -67,13 +68,13 @@ npm test                     # unittest + node --test
 npm run typecheck            # tsc + pyright (strict)
 npm run lint                 # eslint + ruff
 npm run check                # all of the above
-npm run smoke                # smoke/: needs ffmpeg on PATH
+npm run smoke                # smoke/: needs ffmpeg and ffprobe on PATH
 ```
 
-Runtime needs `ffmpeg` on PATH. That's deliberate: the cutter stream-copies
-MP3 and M4A without re-encoding, which no Python-native library does. PyAV
-is just FFmpeg's libraries in a wheel, so turned down in favor of distro
-packages.
+Runtime needs `ffmpeg` and `ffprobe`, which ship together, on PATH. That's
+deliberate: the cutter stream-copies MP3 and M4A without re-encoding, which no
+Python-native library does. PyAV is just FFmpeg's libraries in a wheel, so
+turned down in favor of distro packages.
 
 ## Conventions
 

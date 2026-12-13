@@ -4,11 +4,14 @@ One pass, then exit: run it on a timer. For each show in shows.toml it fetches
 the feed, then for each episode it hasn't seen before:
 
   - downloads it, finds its breaks, and writes the cut file under --out;
-  - if cutting fails, serves it uncut: a missed ad beats a missing episode;
-  - if it doesn't decode, records it as rejected and serves nothing: it isn't
-    audio, and could be anything;
-  - if the download fails, or this machine can't decode or write (ffmpeg
-    missing, a full disk), leaves it for the next run.
+  - if it's over 1 GiB, or ffprobe finds it isn't an MP3, MP4, AAC or Ogg file
+    with audio in it, records it as rejected and serves nothing: it could be
+    anything;
+  - if decoding or cutting fails, or it runs past 6 hours, serves it uncut: a
+    missed ad beats a missing episode;
+  - if the download fails or takes over 30 minutes, or this machine can't
+    probe, decode or write (ffmpeg missing, a full disk), leaves it for the
+    next run.
 
 A show that fails is logged and skipped, and the pass exits 1 once the other
 shows have run.
@@ -27,14 +30,14 @@ What it has seen is in --workdir/fetch/SHOW/state.json. Logs are one JSON
 object per line on stdout.
 
 --self-test checks, without touching the network, that this machine can run
-it: ffmpeg decodes and cuts, Python's Expat has the fixes feed parsing relies
-on, shows.toml loads and its cue clips decode, and --out is writable. It logs
-each check and exits 1 if any fails.
+it: ffprobe and ffmpeg probe, decode and cut, Python's Expat has the fixes feed
+parsing relies on, shows.toml loads and its cue clips decode, and --out is
+writable. It logs each check and exits 1 if any fails.
 
     uv run matrilysin fetch --workdir ~/shows --out /srv/feeds \\
         --base-url https://feeds.example/
 
-Needs ffmpeg on PATH.
+Needs ffmpeg and ffprobe on PATH.
 """
 
 import argparse
@@ -48,14 +51,15 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Any, BinaryIO
 from xml.etree import ElementTree
 from xml.parsers import expat
 
-from matrilysin.audio import decode, ffmpeg, write_cut
+from matrilysin.audio import NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.feed import (
     MAX_FEED_BYTES,
@@ -66,12 +70,21 @@ from matrilysin.feed import (
     parse_feed,
     rewrite_feed,
 )
-from matrilysin.match import RATE, Audio
+from matrilysin.match import RATE
 from matrilysin.plan import keep_segments
 from matrilysin.shows import Show, load_shows, without_excluded
 
 STATE_FORMAT = 1
 USER_AGENT = "matrilysin-fetch/0.1"
+
+# Six hours is a generous episode. Decoded, that's 8 kHz int16, ~58 MB an hour;
+# downloaded, 6 hours at 320 kbit/s is ~860 MB.
+MAX_EPISODE_S = 6 * 3600
+MAX_EPISODE_BYTES = 1024**3
+# The socket timeout is per read, so a server trickling bytes never trips it.
+DOWNLOAD_DEADLINE_S = 30 * 60
+DOWNLOAD_CHUNK = 1024 * 1024
+DECODE_TIMEOUT_S = 15 * 60  # a 6-hour MP3 decodes in a couple of minutes
 
 # One state.json entry, by guid: status is served, rejected, skipped, excluded
 # or pruned. A served entry also has file, length, duration, cuts, error, and
@@ -175,20 +188,44 @@ class DownloadError(Exception):
     """A download that failed, to try again next run."""
 
 
+class TooLargeError(DownloadError):
+    """A download past MAX_EPISODE_BYTES: no episode, and no point trying again."""
+
+
 def download(url: str, dest: str) -> None:
     """Download url to dest, or raise DownloadError and leave nothing. Not only
     OSError: a bad URL raises http.client.InvalidURL or ValueError, and a cut-off
-    response http.client.IncompleteRead."""
+    response http.client.IncompleteRead. Past MAX_EPISODE_BYTES it raises
+    TooLargeError, and past DOWNLOAD_DEADLINE_S, DownloadError."""
     part = dest + ".part"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with urllib.request.urlopen(req, timeout=300) as r, open(part, "wb") as f:
-            shutil.copyfileobj(r, f)
-    except (OSError, http.client.HTTPException, ValueError) as err:
+            copy_capped(r, f)
+    except (OSError, http.client.HTTPException, ValueError, DownloadError) as err:
         with contextlib.suppress(FileNotFoundError):
             os.remove(part)
+        if isinstance(err, DownloadError):
+            raise
         raise DownloadError(error_text(err)) from err
     os.replace(part, dest)
+
+
+def copy_capped(r: Any, f: BinaryIO) -> None:
+    """Copy response r to f, within MAX_EPISODE_BYTES and DOWNLOAD_DEADLINE_S.
+    read1, not read: read(n) waits for all n bytes, so a trickle would hold it
+    far past the deadline."""
+    if r.length is not None and r.length > MAX_EPISODE_BYTES:
+        raise TooLargeError(f"{r.length} bytes declared, over the {MAX_EPISODE_BYTES} allowed")
+    deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
+    size = 0
+    while chunk := r.read1(DOWNLOAD_CHUNK):
+        size += len(chunk)
+        if size > MAX_EPISODE_BYTES:
+            raise TooLargeError(f"over the {MAX_EPISODE_BYTES} bytes allowed")
+        f.write(chunk)
+        if time.monotonic() > deadline:
+            raise DownloadError(f"past the {DOWNLOAD_DEADLINE_S} s deadline, {size} bytes in")
 
 
 def write_atomically(path: str, data: bytes) -> None:
@@ -221,25 +258,29 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
     """Download ep and serve it, cut if it can be.
 
     Raises DownloadError if the download fails, and OSError if this machine
-    can't decode or write (ffmpeg missing, a full disk): both are for the next
-    run, and leave nothing behind. If it doesn't decode, it's rejected: it isn't
-    audio, and could be anything (a web page, say). If matching or cutting fails
-    any other way, it's served uncut: a missed ad beats a missing episode.
+    can't probe, decode or write (ffmpeg missing, a full disk, the OOM killer):
+    both are for the next run, and leave nothing behind.
+
+    It's rejected, and never served, if it's too large or ffprobe finds it isn't
+    an episode's audio: it could be anything (a web page, say). Past the probe
+    it's audio, so if decoding, matching or cutting fails any other way, it's
+    served uncut: a missed ad beats a missing episode.
     """
     name = served_name(ep)
     src = os.path.join(paths.downloads, name)
     dest = os.path.join(paths.served, name)
     stem, ext = os.path.splitext(dest)
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
-    download(ep.url, src)
+    try:
+        download(ep.url, src)
+    except TooLargeError as err:
+        return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
     try:
         try:
-            samples = decode(src)
-        except OSError:
-            raise  # this machine's problem, not the episode's: try again next run
-        except Exception as err:  # it isn't audio we can read, whatever went wrong
-            return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": error_text(err)}
-        cuts, duration, error = cut_or_copy(src, part, samples, needles, show)
+            check_audio(src)
+        except NotAudioError as err:
+            return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
+        cuts, duration, error = cut_or_copy(src, part, needles, show)
         os.replace(part, dest)
     finally:
         for path in (src, part):
@@ -257,11 +298,12 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
 
 
 def cut_or_copy(
-    src: str, part: str, samples: Audio, needles: Needles, show: Show
+    src: str, part: str, needles: Needles, show: Show
 ) -> tuple[list[tuple[float, float]], float | None, str | None]:
-    """Write src's cut to part, or src itself if there are no cuts or cutting
-    fails. Returns (cuts made, duration if known, why it's uncut)."""
+    """Write src's cut to part, or src itself if there are no cuts or decoding
+    or cutting fails. Returns (cuts made, duration if known, why it's uncut)."""
     try:
+        samples = decode(src, max_seconds=MAX_EPISODE_S, timeout=DECODE_TIMEOUT_S)
         found = find_breaks(samples, needles, show)
         if not found.cuts:
             shutil.copyfile(src, part)
@@ -347,20 +389,24 @@ TEST_SLACK_S = 0.1  # stream copy cuts on packet boundaries
 
 
 def check_ffmpeg() -> Check:
-    """Decode and cut a generated tone, as an episode would be."""
+    """Probe, decode and cut a generated tone, as an episode would be. M4A,
+    since every ffmpeg build has its AAC encoder."""
     with tempfile.TemporaryDirectory() as tmp:
-        tone, cut = os.path.join(tmp, "tone.wav"), os.path.join(tmp, "cut.wav")
+        tone, cut = os.path.join(tmp, "tone.m4a"), os.path.join(tmp, "cut.m4a")
         try:
-            ffmpeg("-f", "lavfi", "-i", f"sine=duration={TEST_TONE_S}", tone, context="making a test tone")
+            ffmpeg(
+                "-f", "lavfi", "-i", f"sine=duration={TEST_TONE_S}", "-c:a", "aac", tone, context="making a test tone"
+            )
+            check_audio(tone)
             whole = decode(tone).size / RATE
             write_cut(tone, cut, TEST_KEEP)
             kept = decode(cut).size / RATE
-        except (OSError, RuntimeError) as err:
-            return False, str(err)
+        except (OSError, RuntimeError, NotAudioError) as err:
+            return False, error_text(err)
     want_kept = sum(end - start for start, end in TEST_KEEP)
     if abs(whole - TEST_TONE_S) > TEST_SLACK_S or abs(kept - want_kept) > TEST_SLACK_S:
         return False, f"a {TEST_TONE_S:g} s tone decoded as {whole:.2f} s, and cut to {want_kept:g} s as {kept:.2f} s"
-    return True, "decoded and cut a test tone"
+    return True, "probed, decoded and cut a test tone"
 
 
 def check_expat(version: tuple[int, int, int] = expat.version_info) -> Check:

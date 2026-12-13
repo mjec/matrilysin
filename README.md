@@ -16,8 +16,8 @@ recognition or language model is involved, and ads without cues stay in.
 - `matrilysin plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
 
-All three need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. Run them from
-the repository root:
+All three need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (fetch also
+`ffprobe`, which comes with it). Run them from the repository root:
 
 ```sh
 uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://feeds.example/
@@ -32,7 +32,8 @@ uv run python -m unittest discover -s tests -v
 node --test tests/plot.test.js
 ```
 
-Smoke tests run `audio.py` against a real ffmpeg, which must be on PATH:
+Smoke tests run `audio.py` against a real ffmpeg and ffprobe, which must be on
+PATH:
 
 ```sh
 uv run python -m unittest discover -s smoke -t . -v

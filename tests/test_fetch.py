@@ -8,9 +8,11 @@ Run from the repository root:
 import dataclasses
 import datetime
 import http.client
+import itertools
 import json
 import os
 import re
+import subprocess
 import tempfile
 import unittest
 from typing import Any
@@ -19,7 +21,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from matrilysin import breaks, feed, fetch, shows
+from matrilysin import audio, breaks, feed, fetch, shows
 from matrilysin.plan import Cut
 
 UTC = datetime.UTC
@@ -123,10 +125,10 @@ def upstream(*eps: feed.Episode) -> bytes:
 
 class RunShowTest(unittest.TestCase):
     """One pass over a show with fakes for everything outside this repo: each
-    "download" writes the episode's URL, decoding fails for g2, and the
+    "download" writes the episode's URL, ffprobe finds g2 isn't audio, and the
     "matcher" cuts 10 s to 40 s out of g3 and finds nothing in g1."""
 
-    UNDECODABLE = 2  # the day of the episode decode fails on
+    NOT_AUDIO = 2  # the day of the episode the probe rejects
     HAS_A_BREAK = 3  # and of the one with a break
 
     def setUp(self) -> None:
@@ -138,6 +140,7 @@ class RunShowTest(unittest.TestCase):
             "fetch_feed": mock.Mock(side_effect=self.fake_fetch_feed),
             "download": mock.Mock(side_effect=self.fake_download),
             "load_needles": mock.Mock(return_value=breaks.Needles({}, {})),
+            "check_audio": mock.Mock(side_effect=self.fake_check_audio),
             "decode": mock.Mock(side_effect=self.fake_decode),
             "find_breaks": mock.Mock(side_effect=self.fake_find_breaks),
             "write_cut": mock.Mock(side_effect=self.fake_write_cut),
@@ -158,13 +161,18 @@ class RunShowTest(unittest.TestCase):
         with open(dest, "wb") as f:
             f.write(url.encode())
 
-    def fake_decode(self, path: str) -> np.ndarray[Any, np.dtype[np.int16]]:
-        """100 s of samples, each the episode's day."""
+    @staticmethod
+    def day_of(path: str) -> int:
         with open(path, "rb") as f:
-            day = int(f.read().decode().rsplit("/", 1)[1].removesuffix(".mp3"))
-        if day == self.UNDECODABLE:
-            raise RuntimeError("decode: ffmpeg failed")
-        return np.full(100 * 8000, day, np.int16)
+            return int(f.read().decode().rsplit("/", 1)[1].removesuffix(".mp3"))
+
+    def fake_check_audio(self, path: str) -> None:
+        if self.day_of(path) == self.NOT_AUDIO:
+            raise audio.NotAudioError("ffprobe: html, not an episode's container")
+
+    def fake_decode(self, path: str, **_: object) -> np.ndarray[Any, np.dtype[np.int16]]:
+        """100 s of samples, each the episode's day."""
+        return np.full(100 * 8000, self.day_of(path), np.int16)
 
     def fake_find_breaks(self, hay: Any, _needles: Any, _show: Any) -> breaks.Breaks:
         cuts = [Cut(10, 40, "break")] if hay[0] == self.HAS_A_BREAK else []
@@ -192,13 +200,13 @@ class RunShowTest(unittest.TestCase):
         with open(os.path.join(self.out, "bb", state[guid]["file"]), "rb") as f:
             return f.read()
 
-    def test_cuts_rejects_what_does_not_decode_and_writes_the_feed(self) -> None:
+    def test_cuts_rejects_what_is_not_audio_and_writes_the_feed(self) -> None:
         state = self.run_show()
 
         self.assertEqual({g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "rejected", "g1": "served"})
         self.assertEqual(self.read_served(state, "g3"), b"cut [(0.0, 10), (40, 100)] of https://cdn.example/3.mp3")
         self.assertEqual((state["g3"]["duration"], state["g3"]["cuts"]), (70, [[10, 40]]))
-        self.assertEqual(state["g2"]["error"], "decode: ffmpeg failed")
+        self.assertEqual(state["g2"]["error"], "ffprobe: html, not an episode's container")
         self.assertEqual(self.read_served(state, "g1"), b"https://cdn.example/1.mp3")
         self.assertEqual((state["g1"]["duration"], state["g1"]["cuts"]), (100, []))
         self.assertEqual(state["g3"]["length"], len(self.read_served(state, "g3")))
@@ -261,14 +269,46 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(state["g3"]["error"], "ValueError: bad shape")
         self.assertEqual([g for g, _ in self.served_feed()], ["g3", "g1"])
 
-    def test_rejects_what_decoding_raises_on(self) -> None:
-        fetch.decode.side_effect = ValueError("buffer size must be a multiple of element size")  # type: ignore[attr-defined]
+    def test_serves_uncut_when_decoding_audio_fails(self) -> None:
+        # Past the probe it's audio: a failure from here on may be passing (the
+        # box short of memory), and must not lose the episode for good.
+        for err, text in (
+            (MemoryError(), "MemoryError: "),
+            (
+                audio.TooLongError("decode: x.mp3 runs to the 21600 s cap"),
+                "TooLongError: decode: x.mp3 runs to the 21600 s cap",
+            ),
+            (
+                subprocess.TimeoutExpired(["ffmpeg"], 900),
+                "TimeoutExpired: Command '['ffmpeg']' timed out after 900 seconds",
+            ),
+        ):
+            with self.subTest(text):
+                self.setUp()
+                fetch.decode.side_effect = err  # type: ignore[attr-defined]
+                state = self.run_show()
+                self.assertEqual(
+                    {g: e["status"] for g, e in state.items()}, {"g3": "served", "g2": "rejected", "g1": "served"}
+                )
+                self.assertEqual(self.read_served(state, "g3"), b"https://cdn.example/3.mp3")
+                self.assertEqual((state["g3"]["duration"], state["g3"]["error"]), (None, text))
+
+    def test_decodes_up_to_the_cap(self) -> None:
+        self.run_show()
+        self.assertEqual(fetch.decode.call_args.kwargs["max_seconds"], fetch.MAX_EPISODE_S)  # type: ignore[attr-defined]
+
+    def test_rejects_a_download_past_the_size_cap(self) -> None:
+        fetch.download.side_effect = fetch.TooLargeError("over 1073741824 bytes")  # type: ignore[attr-defined]
         state = self.run_show()
         self.assertEqual({e["status"] for e in state.values()}, {"rejected"})
-        self.assertEqual(state["g3"]["error"], "ValueError: buffer size must be a multiple of element size")
+        self.assertEqual(state["g3"]["error"], "over 1073741824 bytes")
 
     def test_an_os_error_after_downloading_is_retried_and_leaves_nothing(self) -> None:
-        # ffmpeg missing, a full disk: the machine's problem, not the episode's.
+        # ffmpeg missing, a full disk, the OOM killer: the machine's problem.
+        fetch.check_audio.side_effect = ChildProcessError("ffprobe killed by signal 9")  # type: ignore[attr-defined]
+        with self.assertRaises(ChildProcessError):
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+        fetch.check_audio.side_effect = self.fake_check_audio  # type: ignore[attr-defined]
         fetch.decode.side_effect = FileNotFoundError("ffmpeg")  # type: ignore[attr-defined]
         with self.assertRaises(FileNotFoundError):
             fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
@@ -289,15 +329,27 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(self.served_feed(), before)
 
 
-class TruncatedResponse:
-    def __enter__(self) -> "TruncatedResponse":
+class FakeResponse:
+    """An HTTP response: chunks of body, then error (if any) instead of the end."""
+
+    def __init__(self, chunks: list[bytes], length: int | None = None, error: Exception | None = None) -> None:
+        self.chunks = iter(chunks)
+        self.length = length
+        self.error = error
+        self.reads = 0
+
+    def __enter__(self) -> "FakeResponse":
         return self
 
     def __exit__(self, *_: object) -> None:
         pass
 
-    def read(self, _n: int = -1) -> bytes:
-        raise http.client.IncompleteRead(b"half")
+    def read1(self, _n: int = -1) -> bytes:
+        self.reads += 1
+        chunk = next(self.chunks, b"")
+        if not chunk and self.error:
+            raise self.error
+        return chunk
 
 
 class DownloadTest(unittest.TestCase):
@@ -311,12 +363,40 @@ class DownloadTest(unittest.TestCase):
             fetch.download("http://cdn.example:abc/ep.mp3", self.dest)
         self.assertEqual(os.listdir(self.dir), [])
 
-    def test_a_truncated_response_fails_as_a_download_and_leaves_nothing(self) -> None:
-        with (
-            mock.patch.object(fetch.urllib.request, "urlopen", return_value=TruncatedResponse()),
-            self.assertRaises(fetch.DownloadError),
-        ):
+    def download(self, response: FakeResponse) -> None:
+        with mock.patch.object(fetch.urllib.request, "urlopen", return_value=response):
             fetch.download("https://cdn.example/ep.mp3", self.dest)
+
+    def test_writes_the_body(self) -> None:
+        self.download(FakeResponse([b"ab", b"cd"], length=4))
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), b"abcd")
+
+    def test_a_truncated_response_fails_as_a_download_and_leaves_nothing(self) -> None:
+        with self.assertRaises(fetch.DownloadError):
+            self.download(FakeResponse([b"half"], length=8, error=http.client.IncompleteRead(b"half")))
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_declared_length_past_the_cap_is_refused_unread(self) -> None:
+        response = FakeResponse([b"x"], length=fetch.MAX_EPISODE_BYTES + 1)
+        with self.assertRaises(fetch.TooLargeError):
+            self.download(response)
+        self.assertEqual(response.reads, 0)
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_body_past_the_cap_is_refused(self) -> None:
+        with mock.patch.object(fetch, "MAX_EPISODE_BYTES", 5), self.assertRaises(fetch.TooLargeError):
+            self.download(FakeResponse([b"abc", b"def", b"ghi"]))
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_download_past_its_deadline_fails_for_next_run(self) -> None:
+        # A server sending a byte now and then never trips the socket timeout.
+        clock = itertools.count(0, fetch.DOWNLOAD_DEADLINE_S / 2)
+        with (
+            mock.patch.object(fetch.time, "monotonic", lambda: next(clock)),
+            self.assertRaisesRegex(fetch.DownloadError, "deadline"),
+        ):
+            self.download(FakeResponse([b"a"] * 10))
         self.assertEqual(os.listdir(self.dir), [])
 
 
@@ -378,6 +458,18 @@ class SelfTestTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("bb", detail)
         self.assertIn("no such file", detail)
+
+    def test_ffmpeg_check_needs_ffprobe(self) -> None:
+        tool = {
+            "ffmpeg": mock.Mock(),
+            "decode": mock.Mock(side_effect=[np.zeros(4 * 8000), np.zeros(3 * 8000)]),
+            "write_cut": mock.Mock(),
+            "check_audio": mock.Mock(side_effect=FileNotFoundError("ffprobe")),
+        }
+        with mock.patch.multiple(fetch, **tool):
+            ok, detail = fetch.check_ffmpeg()
+        self.assertFalse(ok)
+        self.assertIn("ffprobe", detail)
 
     def test_runs_every_check_and_fails_if_any_does(self) -> None:
         checks = {
