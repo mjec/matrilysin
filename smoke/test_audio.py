@@ -11,6 +11,9 @@ import shutil
 import tempfile
 import unittest
 
+import numpy as np
+import numpy.typing as npt
+
 from matrilysin import audio
 from matrilysin.match import RATE
 
@@ -20,6 +23,9 @@ from matrilysin.match import RATE
 # frame (1152 samples at 44.1 kHz, 26 ms).
 SHORTFALL = 0.03
 EXCESS_PER_SEGMENT = 0.1
+# An MP3 starts at its encoder delay, 0.025 s for LAME, and decode keeps it as
+# silence, on the file's own timeline.
+DECODE_SLACK_S = 0.03
 
 # Podcasts are mostly MP3; WAV has much smaller packets, so it is cut differently.
 FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "64k"], "wav": []}
@@ -27,6 +33,15 @@ FORMATS = {"mp3": ["-c:a", "libmp3lame", "-b:a", "64k"], "wav": []}
 
 def seconds(path: str) -> float:
     return len(audio.decode(path)) / RATE
+
+
+LOUD = 3000  # of int16's 32767: the test tone is at half scale, silence is 0
+
+
+def loud_span(samples: npt.NDArray[np.int16]) -> tuple[float, float] | None:
+    """The first and last loud sample, in seconds, or None if none is."""
+    loud = np.flatnonzero(np.abs(samples.astype(np.int32)) > LOUD)
+    return (float(loud[0]) / RATE, float(loud[-1]) / RATE) if loud.size else None
 
 
 class AudioSmokeTest(unittest.TestCase):
@@ -60,12 +75,12 @@ class AudioSmokeTest(unittest.TestCase):
                 samples = audio.decode(src)
                 self.assertEqual(samples.dtype.name, "int16")
                 self.assertEqual(samples.ndim, 1)
-                self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=0.01)
+                self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=DECODE_SLACK_S)
                 self.assertGreater(int(abs(samples).max()), 1000, "the tone decoded as silence")
 
     def test_decode_error_names_the_file(self) -> None:
         missing = self.out("missing.mp3")
-        with self.assertRaisesRegex(RuntimeError, r"^decode: ffmpeg -i .*missing\.mp3"):
+        with self.assertRaisesRegex(RuntimeError, r"^decode: ffmpeg .*-i .*missing\.mp3"):
             audio.decode(missing)
 
     def test_check_audio_passes_an_mp3(self) -> None:
@@ -83,11 +98,13 @@ class AudioSmokeTest(unittest.TestCase):
     def test_decode_stops_at_max_seconds_with_an_error(self) -> None:
         with self.assertRaisesRegex(audio.TooLongError, "5"):
             audio.decode(self.sources["mp3"], max_seconds=5)
-        self.assertAlmostEqual(len(audio.decode(self.sources["mp3"], max_seconds=60)) / RATE, 10.0, delta=0.01)
+        self.assertAlmostEqual(
+            len(audio.decode(self.sources["mp3"], max_seconds=60)) / RATE, 10.0, delta=DECODE_SLACK_S
+        )
 
     def test_decode_and_write_cut_confined_to_formats(self) -> None:
         samples = audio.decode(self.sources["mp3"], formats=audio.EPISODE_FORMATS)
-        self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=0.01)
+        self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=DECODE_SLACK_S)
         audio.write_cut(self.sources["mp3"], self.out("confined.mp3"), [(1.0, 3.0)], formats=audio.EPISODE_FORMATS)
         self.assertAlmostEqual(seconds(self.out("confined.mp3")), 2.0, delta=EXCESS_PER_SEGMENT)
         for refused in (
@@ -98,6 +115,24 @@ class AudioSmokeTest(unittest.TestCase):
         ):
             with self.assertRaisesRegex(RuntimeError, "not on whitelist"):
                 refused()
+
+    def test_a_cut_at_decoded_times_removes_what_decode_found_there(self) -> None:
+        # Cuts are planned on decoded samples and made at container
+        # timestamps. A file that doesn't start at 0 once had its ad left in
+        # and 3 s of show cut instead. Not MP3: it has no timestamps to offset.
+        tone = "aevalsrc='if(between(t,10,11),0.5*sin(2*PI*1000*t),0)':s=44100:d=20"
+        for ext, codec in (("m4a", ["-c:a", "aac"]), ("ogg", ["-c:a", "libvorbis"])):
+            with self.subTest(ext):
+                src, cut = self.out(f"offset.{ext}"), self.out(f"offset-cut.{ext}")
+                audio.ffmpeg("-f", "lavfi", "-i", tone, *codec, "-output_ts_offset", "3", src, context="offset")
+                samples = audio.decode(src)
+                span = loud_span(samples)
+                assert span is not None, "no tone decoded"
+                start, end = span
+                self.assertAlmostEqual(start, 13.0, delta=0.05)  # 10 s in, after the 3 s offset
+                audio.write_cut(src, cut, [(0.0, start - 0.5), (end + 0.5, samples.size / RATE)])
+                self.assertIsNone(loud_span(audio.decode(cut)), "the cut left the tone in")
+                self.assertAlmostEqual(seconds(cut), 18.0, delta=EXCESS_PER_SEGMENT * 2)
 
     def test_write_cut_keeps_each_segment(self) -> None:
         keeps = [[(0.0, 1.0), (2.0, 3.0)], [(0.3, 1.7), (4.1, 6.9), (8.0, 10.0)]]

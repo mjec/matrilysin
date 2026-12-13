@@ -88,6 +88,11 @@ def decode(
     audio. Kept as int16, a quarter of float64's size; similarity() converts a
     chunk at a time.
 
+    Sample k is at k / RATE s on the file's own timeline, with silence for a
+    start offset or a gap in its timestamps: write_cut's inpoints and outpoints
+    are on that timeline. Decoding from the first sample instead put an M4A or
+    Ogg file that starts at 3 s 3 s off, so its cut left the ad in and cut show.
+
     Raises TooLongError if the audio runs to max_seconds, rather than return
     its start: cuts planned on a truncated decode would cut the rest. With
     formats, ffmpeg may read path only with those demuxers, and only as a
@@ -96,7 +101,8 @@ def decode(
     cap = ["-t", str(max_seconds)] if max_seconds is not None else []
     confine = confined(sorted(formats)) if formats is not None else []
     out = ffmpeg(
-        *(*confine, "-i", path, *cap, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
+        *("-copyts", *confine, "-i", path, *cap, "-vn", "-af", "aresample=async=1:first_pts=0"),
+        *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
         context="decode",
         timeout=timeout,
     )

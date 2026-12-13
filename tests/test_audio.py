@@ -118,6 +118,14 @@ class DecodeTest(unittest.TestCase):
         with self.assertRaisesRegex(audio.TooLongError, "60"):
             self.decode(60, max_seconds=60)
 
+    def test_decodes_on_the_files_own_timeline(self) -> None:
+        # write_cut's inpoints are file timestamps: sample k must be time k/RATE
+        # there, with silence for a start offset or a gap.
+        _, run = self.decode(1)
+        args: list[str] = run.call_args.args[0]
+        self.assertIn("-copyts", args)
+        self.assertEqual(args[args.index("-af") + 1], "aresample=async=1:first_pts=0")
+
     def test_no_cap_without_max_seconds(self) -> None:
         samples, run = self.decode(10)
         self.assertEqual(samples.size, 10 * RATE)
