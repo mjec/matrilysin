@@ -116,6 +116,29 @@ class LoadShowsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"\[bb\].*rescue_thresh 1.5 must be above 0 and at most 1"):
             shows.load_shows(p)
 
+    def test_without_keep_everything_is_kept_and_a_first_run_starts_small(self) -> None:
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = shows.load_shows(p)["bb"]
+        self.assertIsNone(s.keep)
+        self.assertEqual(s.start, shows.DEFAULT_START)
+
+    def test_start_defaults_to_keep(self) -> None:
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nkeep = 10\n')
+        s = shows.load_shows(p)["bb"]
+        self.assertEqual((s.keep, s.start), (10, 10))
+
+    def test_start_can_be_set(self) -> None:
+        _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nkeep = 10\nstart = 2\n')
+        s = shows.load_shows(p)["bb"]
+        self.assertEqual((s.keep, s.start), (10, 2))
+
+    def test_keep_and_start_must_be_positive_whole_numbers(self) -> None:
+        for line in ("keep = 0", "start = -1", "keep = 2.5", 'start = "3"', "keep = true"):
+            with self.subTest(line):
+                _, p = self.write(f'[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n{line}\n')
+                with self.assertRaisesRegex(ValueError, r"\[bb\]: (keep|start) .* must be a whole number above 0"):
+                    shows.load_shows(p)
+
     def test_unknown_key_is_an_error(self) -> None:
         _, p = self.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nthreshold = 0.5\n')
         with self.assertRaisesRegex(ValueError, r"\[bb\].*'threshold'"):
