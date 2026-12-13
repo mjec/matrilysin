@@ -1,3 +1,22 @@
+# Python
 __pycache__/
+*.py[cod]
 .venv/
-*.pyc
+.ruff_cache/
+build/
+dist/
+*.egg-info/
+
+# Podcast audio and cue clips are copyrighted, and too big for git anyway:
+# keep trial workdirs and episodes outside the repo.
+*.mp3
+*.m4a
+*.aac
+*.ogg
+*.opus
+*.wav
+*.flac
+
+# cue_plot output
+*-cues.html
+*-cues.svg
