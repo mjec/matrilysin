@@ -35,8 +35,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
 - `fetch.py`: `matrilysin fetch`, the fetcher: one unattended pass per run,
   with state per show and one-line JSON logs. Its docstring says what it does
   with new, excluded, failed and old episodes.
-- `trial.py`: `matrilysin trial`, the do-nothing trial: sampling, the steps and the
-  prompts.
+- `trial.py`: `matrilysin trial`, the do-nothing trial: sampling, the steps
+  and the prompts.
 - `plot.py`: `matrilysin plot`, the interactive score-vs-time page. It inlines
   `plot.js` (package data) into the HTML as-is, so there is no JS build: types
   live in JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts`
@@ -48,9 +48,10 @@ and skips them if Node is missing. Tests import the installed package
 (`uv sync` installs it editable), never through `sys.path`.
 
 `smoke/` holds tests against real external tools: `audio.py` against ffmpeg,
-and `matrilysin fetch`'s self-test and one pass over a generated episode. They are kept out of `tests/` so the unit tests stay fast and need
-nothing but Python and Node. They fail, rather than skip, without ffmpeg, and
-make their audio with ffmpeg's lavfi source: never commit audio for them.
+and `matrilysin fetch`'s self-test and one pass over a generated episode. They
+are kept out of `tests/` so the unit tests stay fast and need nothing but
+Python and Node. They fail, rather than skip, without ffmpeg, and make their
+audio with ffmpeg's lavfi source: never commit audio for them.
 CI runs them in their own job; `npm run check` does not.
 
 ## Commands
