@@ -15,41 +15,22 @@ import numpy.typing as npt
 from matrilysin.match import RATE
 
 
+def ffmpeg(*args: str, context: str) -> bytes:
+    """Run ffmpeg with args and return its stdout. context leads the error
+    message: trial.py keeps only that message, not the traceback."""
+    p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args], capture_output=True, check=False)
+    if p.returncode != 0:
+        raise RuntimeError(f"{context}: ffmpeg {shlex.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+    return p.stdout
+
+
 def decode(path: str) -> npt.NDArray[np.int16]:
     """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
     audio. Kept as int16, a quarter of float64's size; similarity() converts a
     chunk at a time."""
-    p = subprocess.run(
-        [
-            "ffmpeg",
-            "-nostdin",
-            "-loglevel",
-            "error",
-            "-i",
-            path,
-            "-vn",
-            "-ac",
-            "1",
-            "-ar",
-            str(RATE),
-            "-f",
-            "s16le",
-            "pipe:",
-        ],
-        capture_output=True,
-        check=False,
+    return np.frombuffer(
+        ffmpeg("-i", path, "-vn", "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:", context="decode"), np.int16
     )
-    if p.returncode != 0:
-        raise RuntimeError(f"ffmpeg could not decode {path}: {p.stderr.decode(errors='replace').strip()}")
-    return np.frombuffer(p.stdout, np.int16)
-
-
-def ffmpeg(*args: str) -> None:
-    p = subprocess.run(
-        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args], capture_output=True, text=True, check=False
-    )
-    if p.returncode != 0:
-        raise RuntimeError(f"ffmpeg {shlex.join(args)} failed: {p.stderr.strip()}")
 
 
 def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
@@ -61,10 +42,10 @@ def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]]) -> None:
     with tempfile.NamedTemporaryFile("w", suffix=".ffconcat", delete=False) as f:
         f.write("\n".join(lines) + "\n")
     try:
-        ffmpeg("-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest)
+        ffmpeg("-f", "concat", "-safe", "0", "-i", f.name, "-c", "copy", dest, context=f"cutting {src}")
     finally:
         os.remove(f.name)
 
 
 def write_snippet(src: str, dest: str, start: float, end: float) -> None:
-    ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest)
+    ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest, context="write_snippet")
