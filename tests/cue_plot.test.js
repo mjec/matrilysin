@@ -6,8 +6,10 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const C = require("../cue_plot.js");
 
-const near = (got, want, eps = 1e-9) =>
+/** @param {number} got @param {number} want @param {number} [eps] */
+const near = (got, want, eps = 1e-9) => {
   assert.ok(Math.abs(got - want) <= eps, `${got} is not within ${eps} of ${want}`);
+};
 
 test("decodeScores turns base64 bytes into 0..1 floats", () => {
   const ys = C.decodeScores(Buffer.from([0, 255, 51]).toString("base64"));

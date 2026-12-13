@@ -6,12 +6,28 @@
 // toggles, a hover readout, and the view and threshold kept in the URL hash.
 "use strict";
 
+/**
+ * The data cue_plot.py inlines as JSON.
+ * @typedef {object} Payload
+ * @property {string} title
+ * @property {number} bucket_s seconds per score
+ * @property {number} thresh
+ * @property {number} duration seconds
+ * @property {{label: string, colour: string, spacing_s: number, scores: string}[]} series scores as base64 bytes
+ */
+/** @typedef {{t0: number, t1: number}} View seconds shown, t0 < t1 */
+/** @typedef {{i: number, t: number, score: number}} Peak i is the bucket, t its time in seconds */
+
 const CuePlot = (() => {
   // ------------------------------------------------------------ pure logic
 
   const TICK_STEPS = [0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
 
-  // base64 bytes (score * 255, written by cue_plot.encode_scores) to 0..1 floats.
+  /**
+   * base64 bytes (score * 255, written by cue_plot.encode_scores) to 0..1 floats.
+   * @param {string} b64
+   * @returns {Float32Array}
+   */
   function decodeScores(b64) {
     const bin = atob(b64);
     const out = new Float32Array(bin.length);
@@ -19,8 +35,16 @@ const CuePlot = (() => {
     return out;
   }
 
-  // One value per pixel for the view t0..t1: the max of the buckets the pixel
-  // covers, so a peak one bucket wide is never lost. NaN past the data's end.
+  /**
+   * One value per pixel for the view t0..t1: the max of the buckets the pixel
+   * covers, so a peak one bucket wide is never lost. NaN past the data's end.
+   * @param {Float32Array} ys
+   * @param {number} bucketS
+   * @param {number} t0
+   * @param {number} t1
+   * @param {number} width pixels
+   * @returns {Float32Array}
+   */
   function reduceMax(ys, bucketS, t0, t1, width) {
     const out = new Float32Array(width);
     const n = ys.length;
@@ -42,10 +66,18 @@ const CuePlot = (() => {
     return out;
   }
 
-  // Peaks scoring thresh or more, strongest first within each spacingS window
-  // (a rhythmic bumper also scores well a beat either side), returned in time order.
+  /**
+   * Peaks scoring thresh or more, strongest first within each spacingS window
+   * (a rhythmic bumper also scores well a beat either side), returned in time order.
+   * @param {Float32Array} ys
+   * @param {number} bucketS
+   * @param {number} thresh
+   * @param {number} spacingS
+   * @returns {Peak[]}
+   */
   function findPeaks(ys, bucketS, thresh, spacingS) {
     const n = ys.length;
+    /** @type {number[]} */
     const cands = [];
     for (let i = 0; i < n; i++) {
       const v = ys[i];
@@ -56,14 +88,23 @@ const CuePlot = (() => {
     }
     cands.sort((a, b) => ys[b] - ys[a] || a - b);
     const gap = spacingS / bucketS;
+    /** @type {number[]} */
     const kept = [];
     for (const i of cands) if (kept.every((k) => Math.abs(k - i) >= gap)) kept.push(i);
     kept.sort((a, b) => a - b);
     return kept.map((i) => ({ i, t: i * bucketS, score: ys[i] }));
   }
 
-  // The best score below thresh that is not part of a peak (within spacingS of
-  // one): how much margin the threshold has over chance matches.
+  /**
+   * The best score below thresh that is not part of a peak (within spacingS of
+   * one): how much margin the threshold has over chance matches.
+   * @param {Float32Array} ys
+   * @param {number} bucketS
+   * @param {number} thresh
+   * @param {Peak[]} peaks
+   * @param {number} spacingS
+   * @returns {number}
+   */
   function bestBelow(ys, bucketS, thresh, peaks, spacingS) {
     const gap = spacingS / bucketS;
     const idx = peaks.map((p) => p.i);
@@ -79,11 +120,21 @@ const CuePlot = (() => {
     return best;
   }
 
+  /**
+   * @param {number} span seconds
+   * @param {number} maxTicks
+   * @returns {number} seconds
+   */
   function niceStep(span, maxTicks) {
     return TICK_STEPS.find((s) => span / s <= maxTicks) ?? TICK_STEPS[TICK_STEPS.length - 1];
   }
 
-  // m:ss (or h:mm:ss), with as many decimals as step needs.
+  /**
+   * m:ss (or h:mm:ss), with as many decimals as step needs.
+   * @param {number} t seconds
+   * @param {number} step seconds
+   * @returns {string}
+   */
   function fmtTime(t, step) {
     const d = step >= 1 ? 0 : Math.min(3, Math.ceil(-Math.log10(step) - 1e-9));
     const scale = 10 ** d;
@@ -96,7 +147,14 @@ const CuePlot = (() => {
     return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${m}:${s}`;
   }
 
-  // Ordered, inside 0..duration, and at least minSpan wide (or the whole episode).
+  /**
+   * Ordered, inside 0..duration, and at least minSpan wide (or the whole episode).
+   * @param {number} a
+   * @param {number} b
+   * @param {number} duration
+   * @param {number} minSpan
+   * @returns {View}
+   */
   function normaliseView(a, b, duration, minSpan) {
     let t0 = Math.min(a, b);
     let t1 = Math.max(a, b);
@@ -118,7 +176,15 @@ const CuePlot = (() => {
     return { t0, t1 };
   }
 
-  // Scale the view's span by factor, keeping the anchor time where it was on screen.
+  /**
+   * Scale the view's span by factor, keeping the anchor time where it was on screen.
+   * @param {View} view
+   * @param {number} anchor seconds
+   * @param {number} factor
+   * @param {number} duration
+   * @param {number} minSpan
+   * @returns {View}
+   */
   function zoomAround(view, anchor, factor, duration, minSpan) {
     const span = view.t1 - view.t0;
     const ns = Math.min(duration, Math.max(minSpan, span * factor));
@@ -127,20 +193,38 @@ const CuePlot = (() => {
     return normaliseView(t0, t0 + ns, duration, minSpan);
   }
 
+  /**
+   * @param {View} view
+   * @param {number} dt seconds
+   * @param {number} duration
+   * @returns {View}
+   */
   function panBy(view, dt, duration) {
     return normaliseView(view.t0 + dt, view.t1 + dt, duration, view.t1 - view.t0);
   }
 
+  /**
+   * @param {View} view
+   * @param {number} thresh
+   * @returns {string}
+   */
   function formatHash(view, thresh) {
     return `#t=${view.t0.toFixed(2)}-${view.t1.toFixed(2)}&th=${thresh.toFixed(3)}`;
   }
 
+  /**
+   * @param {string} hash
+   * @returns {{view: View | null, thresh: number | null}}
+   */
   function parseHash(hash) {
+    /** @type {{view: View | null, thresh: number | null}} */
     const out = { view: null, thresh: null };
     for (const part of hash.replace(/^#/, "").split("&")) {
-      const [k, v] = part.split("=");
+      const kv = part.split("=");
+      const k = kv[0];
+      const v = kv.length > 1 ? kv[1] : "";
       if (k === "t") {
-        const m = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(v || "");
+        const m = /^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$/.exec(v);
         if (m && Number(m[2]) > Number(m[1])) out.view = { t0: Number(m[1]), t1: Number(m[2]) };
       } else if (k === "th") {
         const th = Number(v);
@@ -157,16 +241,78 @@ const CuePlot = (() => {
 
   // ------------------------------------------------------------ the page
 
+  /**
+   * The element with this id, which must be of this type: the page's markup is
+   * cue_plot.py's, so anything else is a bug.
+   * @template {HTMLElement} T
+   * @param {string} id
+   * @param {{new (): T, name: string}} type
+   * @returns {T}
+   */
+  function byId(id, type) {
+    const e = document.getElementById(id);
+    if (!(e instanceof type)) throw new Error(`#${id} is missing or not a ${type.name}`);
+    return e;
+  }
+
+  /**
+   * @param {HTMLCanvasElement} canvas
+   * @returns {CanvasRenderingContext2D}
+   */
+  function context2d(canvas) {
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("no 2D canvas context");
+    return ctx;
+  }
+
+  /**
+   * A series as the page holds it.
+   * @typedef {object} Series
+   * @property {string} label
+   * @property {string} colour
+   * @property {number} spacing seconds: the page keeps one peak per this many
+   * @property {Float32Array} ys
+   * @property {boolean} visible
+   * @property {Peak[]} peaks
+   * @property {number} best the best score below thresh, outside peaks
+   * @property {Float32Array | null} px the main chart's view, one value per pixel
+   * @property {Float32Array | null} overview the whole episode, one value per pixel
+   */
+  /** @typedef {{x: number, y: number}} Point css pixels in a canvas */
+  /** @typedef {{w: number, h: number}} Box css pixels */
+  /**
+   * @typedef {{mode: "left", start: View} | {mode: "right", start: View} | {mode: "pan", offset: number, start: View}} OverDrag
+   * a drag in the overview strip: of the window's left or right edge, or of the whole window
+   */
+
+  /**
+   * The data cue_plot.py wrote into the page. Not validated: the same program wrote both.
+   * @returns {Payload}
+   */
+  function readPayload() {
+    /** @type {unknown} */
+    const raw = JSON.parse(byId("cue-data", HTMLScriptElement).text);
+    return /** @type {Payload} */ (raw);
+  }
+
   function initPage() {
-    const data = JSON.parse(document.getElementById("cue-data").textContent);
+    const data = readPayload();
     const B = data.bucket_s;
     const D = data.duration;
     const MIN_SPAN = Math.min(D, Math.max(1, 20 * B));
+    /** @type {Series[]} */
     const series = data.series.map((s) => ({
       label: s.label, colour: s.colour, spacing: s.spacing_s,
-      ys: decodeScores(s.scores), visible: true, peaks: [], best: 0, px: null,
+      ys: decodeScores(s.scores), visible: true, peaks: [], best: 0, px: null, overview: null,
     }));
 
+    /**
+     * @type {{
+     *   view: View, thresh: number, history: View[], hover: Point | null,
+     *   select: {x0: number, x1: number} | null, mode: "select" | "thresh" | null,
+     *   highlight: {s: number, t: number} | null, lastWheelRecord: number,
+     * }}
+     */
     const st = {
       view: { t0: 0, t1: D },
       thresh: data.thresh,
@@ -181,10 +327,9 @@ const CuePlot = (() => {
     if (fromHash.view) st.view = normaliseView(fromHash.view.t0, fromHash.view.t1, D, MIN_SPAN);
     if (fromHash.thresh !== null) st.thresh = fromHash.thresh;
 
-    const $ = (id) => document.getElementById(id);
-    const main = $("main");
-    const over = $("overview");
-    const tip = $("tooltip");
+    const main = byId("main", HTMLCanvasElement);
+    const over = byId("overview", HTMLCanvasElement);
+    const tip = byId("tooltip", HTMLElement);
     const M = { l: 52, r: 14, t: 16, b: 26 }; // main chart margins
     const O = { l: 52, r: 14, t: 4, b: 18 }; // overview margins
     let mainBox = { w: 0, h: 0 };
@@ -192,35 +337,58 @@ const CuePlot = (() => {
 
     // -------------------------------------------------------- geometry
 
+    /**
+     * Size the canvas to its parent's width and cssH, at the screen's pixel density.
+     * @param {HTMLCanvasElement} canvas
+     * @param {number} cssH
+     * @returns {Box}
+     */
     function fit(canvas, cssH) {
-      const w = canvas.parentElement.clientWidth;
+      const w = canvas.parentElement?.clientWidth ?? 0;
       const dpr = window.devicePixelRatio || 1;
       canvas.width = Math.round(w * dpr);
       canvas.height = Math.round(cssH * dpr);
       canvas.style.width = `${w}px`;
       canvas.style.height = `${cssH}px`;
-      canvas.getContext("2d").setTransform(dpr, 0, 0, dpr, 0, 0);
+      context2d(canvas).setTransform(dpr, 0, 0, dpr, 0, 0);
       return { w, h: cssH };
     }
     const pw = () => Math.max(1, mainBox.w - M.l - M.r);
     const ph = () => mainBox.h - M.t - M.b;
     const span = () => st.view.t1 - st.view.t0;
+    /** @param {number} t */
     const xOf = (t) => M.l + ((t - st.view.t0) / span()) * pw();
+    /** @param {number} x */
     const tOf = (x) => st.view.t0 + ((Math.min(Math.max(x, M.l), M.l + pw()) - M.l) / pw()) * span();
+    /** @param {number} s */
     const yOf = (s) => M.t + (1 - s) * ph();
     const opw = () => Math.max(1, overBox.w - O.l - O.r);
+    /** @param {number} t */
     const oxOf = (t) => O.l + (t / D) * opw();
+    /** @param {number} x */
     const otOf = (x) => ((Math.min(Math.max(x, O.l), O.l + opw()) - O.l) / opw()) * D;
+    /**
+     * @param {HTMLCanvasElement} canvas
+     * @param {MouseEvent} e
+     * @returns {Point}
+     */
     const local = (canvas, e) => {
       const r = canvas.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
+    /** @param {Point} p */
     const inPlot = (p) => p.x >= M.l && p.x <= M.l + pw() && p.y >= M.t && p.y <= M.t + ph();
+    /** @param {Point} p */
     const nearThresh = (p) => inPlot(p) && Math.abs(p.y - yOf(st.thresh)) <= 5;
 
     // -------------------------------------------------------- state changes
 
+    /** @param {View} a @param {View} b */
     const sameView = (a, b) => Math.abs(a.t0 - b.t0) < 1e-6 && Math.abs(a.t1 - b.t1) < 1e-6;
+    /**
+     * @param {View} v
+     * @param {boolean} [record] whether back() can return to the current view
+     */
     function setView(v, record = true) {
       if (sameView(v, st.view)) return;
       if (record) {
@@ -230,10 +398,21 @@ const CuePlot = (() => {
       st.view = v;
       redraw();
     }
-    const back = () => st.history.length && ((st.view = st.history.pop()), redraw());
-    const reset = () => setView({ t0: 0, t1: D });
-    const zoomTo = (t, half) => setView(normaliseView(t - half, t + half, D, MIN_SPAN));
+    function back() {
+      const v = st.history.pop();
+      if (!v) return;
+      st.view = v;
+      redraw();
+    }
+    const reset = () => {
+      setView({ t0: 0, t1: D });
+    };
+    /** @param {number} t @param {number} half */
+    const zoomTo = (t, half) => {
+      setView(normaliseView(t - half, t + half, D, MIN_SPAN));
+    };
 
+    /** @param {number} th */
     function setThresh(th) {
       st.thresh = Math.min(1, Math.max(0, Math.round(th * 200) / 200));
       recomputePeaks();
@@ -263,7 +442,7 @@ const CuePlot = (() => {
       if (location.hash !== h) {
         try {
           history.replaceState(null, "", h);
-        } catch (e) {
+        } catch {
           // some browsers refuse replaceState on file:// URLs; the hash is a nicety
         }
       }
@@ -272,7 +451,7 @@ const CuePlot = (() => {
     // -------------------------------------------------------- drawing
 
     function drawMain() {
-      const ctx = main.getContext("2d");
+      const ctx = context2d(main);
       const { w, h } = mainBox;
       const W = pw();
       const H = ph();
@@ -365,9 +544,12 @@ const CuePlot = (() => {
       }
     }
 
+    /** @param {CanvasRenderingContext2D} ctx */
     function drawPeakLabels(ctx) {
       const step = span() < 120 ? 0.05 : 1;
+      /** @type {{x: number, y: number, w: number}[]} */
       const placed = [];
+      /** @type {{s: Series, si: number, p: Peak, x: number, y: number}[]} */
       const items = [];
       series.forEach((s, si) => {
         if (!s.visible) return;
@@ -388,6 +570,7 @@ const CuePlot = (() => {
         const text = `${fmtTime(it.p.t, step)} ${it.p.score.toFixed(2)}`;
         const tw = ctx.measureText(text).width + 4;
         let ly = it.y - 5;
+        /** @param {number} y */
         const hit = (y) => placed.some((r) => Math.abs(r.x - it.x) < (r.w + tw) / 2 && Math.abs(r.y - y) < 12);
         while (hit(ly) && ly > M.t + 12) ly -= 12;
         placed.push({ x: it.x, y: ly, w: tw });
@@ -407,7 +590,7 @@ const CuePlot = (() => {
     }
 
     function drawOverview() {
-      const ctx = over.getContext("2d");
+      const ctx = context2d(over);
       const { w, h } = overBox;
       const W = opw();
       const H = h - O.t - O.b;
@@ -423,8 +606,7 @@ const CuePlot = (() => {
       const cols = Math.round(W);
       for (const s of series) {
         if (!s.visible) continue;
-        if (!s.overview) s.overview = reduceMax(s.ys, B, 0, D, cols);
-        if (s.overview.length !== cols) s.overview = reduceMax(s.ys, B, 0, D, cols);
+        if (s.overview?.length !== cols) s.overview = reduceMax(s.ys, B, 0, D, cols);
         ctx.strokeStyle = s.colour;
         ctx.globalAlpha = 0.8;
         ctx.lineWidth = 1;
@@ -460,6 +642,13 @@ const CuePlot = (() => {
       ctx.fillRect(b - 2, O.t + H / 2 - 8, 4, 16);
     }
 
+    /**
+     * @param {CanvasRenderingContext2D} ctx
+     * @param {number} x0
+     * @param {number} y0
+     * @param {number} x1
+     * @param {number} y1
+     */
     function line(ctx, x0, y0, x1, y1) {
       ctx.beginPath();
       ctx.moveTo(x0, y0);
@@ -469,17 +658,29 @@ const CuePlot = (() => {
 
     // -------------------------------------------------------- side panels
 
+    /**
+     * @template {keyof HTMLElementTagNameMap} K
+     * @param {K} tag
+     * @param {Partial<HTMLElementTagNameMap[K]>} [props]
+     * @param {...(Node | string)} kids
+     * @returns {HTMLElementTagNameMap[K]}
+     */
     function el(tag, props = {}, ...kids) {
       const e = document.createElement(tag);
       Object.assign(e, props);
       for (const k of kids) e.append(k);
       return e;
     }
-    const swatch = (colour) => el("span", { className: "swatch", style: `background:${colour}` });
+    /** @param {string} colour */
+    const swatch = (colour) => {
+      const e = el("span", { className: "swatch" });
+      e.style.background = colour;
+      return e;
+    };
 
     function renderPeaks() {
       peaksDirty = false;
-      const box = $("peaks");
+      const box = byId("peaks", HTMLElement);
       box.replaceChildren();
       series.forEach((s, si) => {
         const head = el("div", { className: "peak-head" }, swatch(s.colour), el("span", { textContent: s.label }));
@@ -508,9 +709,9 @@ const CuePlot = (() => {
 
     function renderInfo() {
       const step = span() < 120 ? 0.05 : 1;
-      $("viewinfo").textContent =
+      byId("viewinfo", HTMLElement).textContent =
         `${fmtTime(st.view.t0, step)} – ${fmtTime(st.view.t1, step)}  (${fmtTime(span(), step)} of ${fmtTime(D, 1)})`;
-      $("back").disabled = !st.history.length;
+      byId("back", HTMLButtonElement).disabled = !st.history.length;
     }
 
     function renderTooltip() {
@@ -539,24 +740,29 @@ const CuePlot = (() => {
       tip.style.top = `${rect.top + window.scrollY + p.y + 14}px`;
     }
 
+    /** @param {number} si @param {boolean} on */
     function setVisible(si, on) {
       series[si].visible = on;
-      $("toggles").querySelectorAll("input")[si].checked = on;
+      byId("toggles", HTMLElement).querySelectorAll("input")[si].checked = on;
       peaksDirty = true;
       redraw();
     }
 
     function buildToggles() {
-      const box = $("toggles");
+      const box = byId("toggles", HTMLElement);
       series.forEach((s, si) => {
         const box1 = el("input", { type: "checkbox", checked: true });
         const label = el("label", { title: "alt-click to show only this one" }, box1, swatch(s.colour),
           el("span", { textContent: s.label }));
-        box1.addEventListener("change", () => setVisible(si, box1.checked));
+        box1.addEventListener("change", () => {
+          setVisible(si, box1.checked);
+        });
         label.addEventListener("click", (e) => {
           if (!e.altKey) return;
           e.preventDefault();
-          series.forEach((_, j) => setVisible(j, j === si));
+          series.forEach((_, j) => {
+            setVisible(j, j === si);
+          });
         });
         box.append(label);
       });
@@ -581,14 +787,14 @@ const CuePlot = (() => {
       st.hover = p;
       if (st.mode === "thresh") {
         setThresh(1 - (p.y - M.t) / ph());
-      } else if (st.mode === "select") {
+      } else if (st.mode === "select" && st.select) {
         st.select.x1 = Math.min(Math.max(p.x, M.l), M.l + pw());
       }
       main.style.cursor = st.mode === "thresh" || (!st.mode && nearThresh(p)) ? "ns-resize" : "crosshair";
       redraw();
     });
     main.addEventListener("pointerup", () => {
-      if (st.mode === "select" && Math.abs(st.select.x1 - st.select.x0) > 4) {
+      if (st.mode === "select" && st.select && Math.abs(st.select.x1 - st.select.x0) > 4) {
         const a = tOf(st.select.x0);
         const b = tOf(st.select.x1);
         st.select = null;
@@ -619,7 +825,8 @@ const CuePlot = (() => {
       }
     }, { passive: false });
 
-    let overDrag = null; // {mode, offset, start}
+    /** @type {OverDrag | null} */
+    let overDrag = null;
     over.addEventListener("pointerdown", (e) => {
       const { x } = local(over, e);
       const a = oxOf(st.view.t0);
@@ -680,11 +887,21 @@ const CuePlot = (() => {
       }
     });
 
-    $("back").addEventListener("click", back);
-    $("reset").addEventListener("click", reset);
-    $("thresh-reset").addEventListener("click", () => setThresh(data.thresh));
-    $("all").addEventListener("click", () => series.forEach((_, i) => setVisible(i, true)));
-    $("none").addEventListener("click", () => series.forEach((_, i) => setVisible(i, false)));
+    byId("back", HTMLButtonElement).addEventListener("click", back);
+    byId("reset", HTMLButtonElement).addEventListener("click", reset);
+    byId("thresh-reset", HTMLButtonElement).addEventListener("click", () => {
+      setThresh(data.thresh);
+    });
+    byId("all", HTMLButtonElement).addEventListener("click", () => {
+      series.forEach((_, i) => {
+        setVisible(i, true);
+      });
+    });
+    byId("none", HTMLButtonElement).addEventListener("click", () => {
+      series.forEach((_, i) => {
+        setVisible(i, false);
+      });
+    });
 
     function layout() {
       mainBox = fit(main, Math.max(320, Math.min(560, window.innerHeight - 330)));
@@ -706,4 +923,4 @@ const CuePlot = (() => {
   return api;
 })();
 
-if (typeof module !== "undefined" && module.exports) module.exports = CuePlot;
+if (typeof module !== "undefined") module.exports = CuePlot;

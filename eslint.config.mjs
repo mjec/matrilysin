@@ -13,6 +13,9 @@ export default tseslint.config(
       sourceType: "commonjs",
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
+    rules: {
+      "@typescript-eslint/restrict-template-expressions": ["error", { allowNumber: true }],
+    },
   },
   {
     files: ["cue_plot.js"],
@@ -22,5 +25,14 @@ export default tseslint.config(
   {
     files: ["tests/**/*.js"],
     languageOptions: { globals: globals.node },
+    rules: {
+      // The tests are CommonJS, like the script they require.
+      "@typescript-eslint/no-require-imports": "off",
+      // node:test's test() returns a promise the runner already waits on.
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: "test" }] },
+      ],
+    },
   },
 );
