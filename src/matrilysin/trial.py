@@ -45,7 +45,7 @@ from typing import Any
 from matrilysin import plan
 from matrilysin.audio import decode, write_cut, write_snippet
 from matrilysin.breaks import find_breaks, load_needles
-from matrilysin.feed import Episode, episode_filename, parse_feed
+from matrilysin.feed import MAX_FEED_BYTES, Episode, episode_filename, parse_feed
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments
 from matrilysin.shows import SHOWS_TOML_EXAMPLE, Show, load_shows, without_excluded
 
@@ -184,7 +184,8 @@ def step_select(show: Show, paths: Paths) -> list[Episode]:
     say(f"  Fetching {show.feed}")
     req = urllib.request.Request(show.feed, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(req, timeout=60) as r:
-        feed_eps = parse_feed(r.read())
+        # One byte over the cap is enough for parse_feed to refuse it.
+        feed_eps = parse_feed(r.read(MAX_FEED_BYTES + 1))
     eps = without_excluded(show, feed_eps)
     if len(eps) < len(feed_eps):
         say(f"  Excluded {len(feed_eps) - len(eps)} of {len(feed_eps)} episodes by title")

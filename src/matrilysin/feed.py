@@ -26,6 +26,10 @@ import re
 import urllib.parse
 from collections.abc import Mapping
 from xml.etree import ElementTree
+from xml.parsers import expat
+
+# A feed with thousands of episodes runs to a few MB.
+MAX_FEED_BYTES = 32 * 1024 * 1024
 
 ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ATOM = "http://www.w3.org/2005/Atom"
@@ -68,8 +72,43 @@ def item_guid(item: ElementTree.Element, url: str) -> str:
     return (item.findtext("guid") or url).strip()
 
 
+class RootReached(Exception):  # noqa: N818 -- control flow, not an error
+    pass
+
+
+def check_untrusted(xml_bytes: bytes) -> None:
+    """Refuse a feed too large to parse, or one that declares entities.
+
+    The Python docs warn that Expat before 2.7.2 may be open to entity
+    expansion ("billion laughs", "quadratic blowup") and large-token attacks,
+    and which Expat Python uses depends on how it was built. Feeds need no
+    entities, so refuse any internal DTD subset, where they would be declared.
+    A bare DOCTYPE, as in RSS 0.91, is fine: Expat doesn't fetch external DTDs.
+    """
+    if len(xml_bytes) > MAX_FEED_BYTES:
+        raise ValueError(f"feed is {len(xml_bytes)} bytes, larger than the {MAX_FEED_BYTES} allowed")
+
+    def doctype(_name: str, _sysid: str | None, _pubid: str | None, has_internal_subset: bool) -> None:
+        if has_internal_subset:
+            raise ValueError("feed declares an internal DTD subset, which could hold entities; refused")
+
+    def root(_name: str, _attrs: object) -> None:
+        raise RootReached  # a DTD comes before the root element, so stop here
+
+    parser = expat.ParserCreate()
+    parser.StartDoctypeDeclHandler = doctype
+    parser.StartElementHandler = root
+    try:
+        parser.Parse(xml_bytes, True)
+    except RootReached:
+        pass
+    except expat.ExpatError:
+        pass  # malformed: ElementTree reports it in its own words
+
+
 def parse_feed(xml_bytes: bytes) -> list[Episode]:
     """Episodes with an audio enclosure, newest first."""
+    check_untrusted(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     eps: list[Episode] = []
     for item in root.iter("item"):
@@ -100,6 +139,7 @@ def episode_filename(ep: Episode) -> str:
 def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     """The feed to serve in place of xml_bytes, with only the items served names
     (by item_guid). See this module's docstring for the rules."""
+    check_untrusted(xml_bytes)
     # ElementTree names namespaces ns0, ns1... unless they are registered, and
     # the registry is global: register the feed's own prefixes before writing.
     for prefix, uri in namespaces(xml_bytes):

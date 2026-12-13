@@ -6,6 +6,7 @@ Run from the repository root:
 
 import unittest
 from typing import ClassVar
+from unittest import mock
 from xml.etree import ElementTree
 
 from matrilysin import feed
@@ -47,6 +48,44 @@ class ParseFeedTest(unittest.TestCase):
     def test_rejects_a_feed_with_no_episodes(self) -> None:
         with self.assertRaisesRegex(ValueError, "no items with an enclosure"):
             feed.parse_feed(b"<rss><channel><title>x</title></channel></rss>")
+
+
+LAUGHS = b"""<?xml version="1.0"?>
+<!DOCTYPE rss [
+  <!ENTITY lol "lol">
+  <!ENTITY lol2 "&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;&lol;">
+]>
+<rss><channel><item><title>&lol2;</title><enclosure url="https://cdn.example/a.mp3"/></item></channel></rss>
+"""
+
+NETSCAPE = b"""<?xml version="1.0"?>
+<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN"
+  "http://my.netscape.com/publish/formats/rss-0.91.dtd">
+<rss version="0.91"><channel><item><title>Old</title><enclosure url="https://cdn.example/a.mp3"/></item></channel></rss>
+"""
+
+
+class UntrustedXmlTest(unittest.TestCase):
+    """Feeds are untrusted, and the Expat behind ElementTree may predate the fixes
+    for entity expansion attacks: refuse what needs them."""
+
+    def test_entity_declarations_are_refused(self) -> None:
+        def rewrite(xml: bytes) -> bytes:
+            return feed.rewrite_feed(xml, {})
+
+        for parse in (feed.parse_feed, rewrite):
+            with self.subTest(parse), self.assertRaisesRegex(ValueError, "internal DTD subset"):
+                parse(LAUGHS)
+
+    def test_a_doctype_without_an_internal_subset_is_fine(self) -> None:
+        self.assertEqual([e.title for e in feed.parse_feed(NETSCAPE)], ["Old"])
+
+    def test_an_oversized_feed_is_refused(self) -> None:
+        with (
+            mock.patch.object(feed, "MAX_FEED_BYTES", len(FEED) - 1),
+            self.assertRaisesRegex(ValueError, "larger than"),
+        ):
+            feed.parse_feed(FEED)
 
 
 class EpisodeFilenameTest(unittest.TestCase):
