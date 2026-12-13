@@ -252,6 +252,14 @@ class RunShowTest(unittest.TestCase):
         self.assertFalse(os.path.exists(g1_file))
         self.assertEqual([g for g, _ in self.served_feed()], ["g4", "g3"])
 
+    def test_an_episode_with_a_bad_date_is_not_pruned_as_it_is_cut(self) -> None:
+        bad = b"<item><guid>g9</guid><pubDate>whenever</pubDate><enclosure url='https://cdn.example/9.mp3'/></item>"
+        self.feed_xml = upstream(ep(3), ep(1)).replace(b"</channel>", bad + b"</channel>")
+        state = self.run_show(show(start=3, keep=2))
+        self.assertEqual(state["g9"]["status"], "served")
+        self.assertEqual(state["g1"]["status"], "pruned")
+        self.assertEqual([g for g, _ in self.served_feed()], ["g3", "g9"])
+
     def test_an_episode_upstream_drops_stays_served(self) -> None:
         self.run_show()
         self.feed_xml = upstream(ep(4), ep(3), ep(2))

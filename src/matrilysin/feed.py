@@ -62,6 +62,9 @@ DROP_FROM_ITEM = {
 DROP_FROM_CHANNEL = {f"{{{ITUNES}}}new-feed-url", f"{{{ATOM}}}link", f"{{{ITUNES}}}block"}
 
 
+EARLIEST = datetime.datetime.min.replace(tzinfo=datetime.UTC)
+
+
 @dataclasses.dataclass(frozen=True)
 class Episode:
     guid: str
@@ -81,11 +84,18 @@ class Served:
     item: bytes | None = None
 
 
-def published(item: ElementTree.Element) -> datetime.datetime:
-    """An item's pubDate, or the earliest time if it has none."""
-    pub = item.findtext("pubDate")
-    when = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
-    return when if when.tzinfo else when.replace(tzinfo=datetime.UTC)
+def published(item: ElementTree.Element) -> datetime.datetime | None:
+    """An item's pubDate, or None if it has none we can read. RSS dates are RFC
+    822; ISO 8601 is a common slip, so that's read too. A date with no time
+    zone is taken as UTC."""
+    pub = (item.findtext("pubDate") or "").strip()
+    for parse in (email.utils.parsedate_to_datetime, datetime.datetime.fromisoformat):
+        try:
+            when = parse(pub)
+        except ValueError:
+            continue
+        return when if when.tzinfo else when.replace(tzinfo=datetime.UTC)
+    return None
 
 
 def item_guid(item: ElementTree.Element, url: str) -> str:
@@ -127,8 +137,15 @@ def check_untrusted(xml_bytes: bytes) -> None:
         pass  # malformed: ElementTree reports it in its own words
 
 
-def parse_feed(xml_bytes: bytes) -> list[Episode]:
-    """Episodes with an http or https enclosure, newest first."""
+def parse_feed(xml_bytes: bytes, now: datetime.datetime | None = None) -> list[Episode]:
+    """Episodes with an http or https enclosure, newest first.
+
+    An episode whose date can't be read (see published) is dated now (or now
+    if given). fetch keeps each episode's date from when it first saw it, so
+    that's when it first saw it: not the earliest date, which would have it
+    pruned as soon as it's cut.
+    """
+    now = now or datetime.datetime.now(datetime.UTC)
     check_untrusted(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     eps: list[Episode] = []
@@ -138,7 +155,8 @@ def parse_feed(xml_bytes: bytes) -> list[Episode]:
         if not url or urllib.parse.urlparse(url).scheme not in ENCLOSURE_SCHEMES:
             continue
         title = (item.findtext("title") or "").strip()
-        eps.append(Episode(guid=item_guid(item, url), title=title, published=published(item).isoformat(), url=url))
+        when = published(item) or now
+        eps.append(Episode(guid=item_guid(item, url), title=title, published=when.isoformat(), url=url))
     if not eps:
         raise ValueError("feed has no items with an enclosure")
     eps.sort(key=lambda e: datetime.datetime.fromisoformat(e.published), reverse=True)
@@ -185,7 +203,7 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
             kept.append(el)
     drop_stray_items(root, channel)
     # Upstream lists newest first, and what it dropped is older still.
-    channel.extend(sorted(kept, key=published, reverse=True))
+    channel.extend(sorted(kept, key=lambda el: published(el) or EARLIEST, reverse=True))
     first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
     block = ElementTree.Element(f"{{{ITUNES}}}block")
     block.text = "Yes"

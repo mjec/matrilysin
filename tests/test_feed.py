@@ -4,6 +4,7 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import datetime
 import unittest
 from typing import ClassVar
 from unittest import mock
@@ -54,6 +55,34 @@ class ParseFeedTest(unittest.TestCase):
         eps = feed.parse_feed(f"<rss><channel>{items}</channel></rss>".encode())
         self.assertEqual(sorted(e.guid for e in eps), ["HTTPS", "http", "https"])
 
+    def test_a_date_it_cannot_read_is_now(self) -> None:
+        # One bad pubDate used to fail the whole feed, every run. Not the
+        # earliest date either: with keep set, fetch would cut the episode and
+        # prune it in the same run. fetch keeps the date it first saw.
+        now = datetime.datetime(2026, 12, 13, 12, 0, tzinfo=datetime.UTC)
+        dates = {
+            "rfc": "<pubDate>Mon, 01 Dec 2026 10:00:00 +0000</pubDate>",
+            "iso": "<pubDate>2026-12-05T10:00:00Z</pubDate>",
+            "iso-naive": "<pubDate>2026-12-06</pubDate>",
+            "garbage": "<pubDate>yesterday-ish</pubDate>",
+            "feb-31": "<pubDate>Tue, 31 Feb 2026 00:00:00 GMT</pubDate>",
+            "year-99999": "<pubDate>Mon, 01 Jan 99999 00:00:00 GMT</pubDate>",
+            "missing": "",
+        }
+        items = "".join(
+            f"<item><guid>{g}</guid>{d}<enclosure url='https://cdn.example/{g}.mp3'/></item>" for g, d in dates.items()
+        )
+        eps = {e.guid: e.published for e in feed.parse_feed(f"<rss><channel>{items}</channel></rss>".encode(), now)}
+        self.assertEqual(
+            eps,
+            {
+                "rfc": "2026-12-01T10:00:00+00:00",
+                "iso": "2026-12-05T10:00:00+00:00",
+                "iso-naive": "2026-12-06T00:00:00+00:00",
+                **{g: now.isoformat() for g in ("garbage", "feb-31", "year-99999", "missing")},
+            },
+        )
+
     def test_rejects_a_feed_with_no_episodes(self) -> None:
         with self.assertRaisesRegex(ValueError, "no items with an enclosure"):
             feed.parse_feed(b"<rss><channel><title>x</title></channel></rss>")
@@ -101,6 +130,24 @@ class KeptItemsTest(unittest.TestCase):
         self.assertEqual((enclosure.get("url"), enclosure.get("length")), ("https://ours.example/1.mp3", "1"))
         self.assertEqual(kept.findtext("itunes:duration", namespaces=NS), "00:00:01")
         self.assertEqual(kept.findall("media:content", namespaces=NS), [])
+
+    def test_a_saved_item_with_an_unreadable_date_comes_back_last(self) -> None:
+        saved = self.items["abc-1"].replace(b"Mon, 01 Dec 2026 10:00:00 +0000", b"whenever")
+        served = {
+            "abc-2": feed.Served(url="https://ours.example/2.mp3", length=2, duration=2),
+            "gone": feed.Served(
+                url="https://ours.example/g.mp3", length=1, duration=1, item=saved.replace(b"abc-1", b"gone")
+            ),
+            "old": feed.Served(
+                url="https://ours.example/o.mp3",
+                length=1,
+                duration=1,
+                item=self.items["abc-1"].replace(b"abc-1", b"old"),
+            ),
+        }
+        channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, served)).find("channel")
+        assert channel is not None
+        self.assertEqual([i.findtext("guid") for i in channel.findall("item")], ["abc-2", "old", "gone"])
 
     def test_upstreams_item_wins_over_a_saved_one(self) -> None:
         saved = self.items["abc-1"].replace(b"Served, with everything", b"Old title")
