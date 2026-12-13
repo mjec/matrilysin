@@ -25,7 +25,64 @@ uv run matrilysin trial --workdir ~/cue-trial
 uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters
 ```
 
-Tests:
+## Deploying fetch
+
+fetch handles files other people choose: the feed, and the audio it points
+at. It refuses what isn't an episode, but two things are up to the deployment.
+
+**Serve `--out` with these headers**, on every file:
+
+```nginx
+location / {
+    root /srv/feeds;
+    types {
+        application/rss+xml xml;
+        audio/mpeg mp3;
+        audio/mp4 m4a mp4;
+        audio/aac aac;
+        audio/ogg ogg oga opus;
+    }
+    add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+```
+
+`feed.xml` keeps upstream's markup, so it can carry a script. Checked in
+Chromium: an XHTML `<script>` in a feed served as `application/xml` ran; served
+as `application/rss+xml`, or with the policy above, it didn't. Nothing here
+needs scripts, so the policy costs nothing. Give `--out` its own host name, so
+nothing else shares its origin.
+
+**Run it as its own user, with systemd's sandboxing.** ffmpeg parses hostile
+files, so keep it patched, and give the fetcher write access to its two
+directories and nothing else. A starting point, with the repository at
+`/opt/matrilysin` after `uv sync`:
+
+```ini
+# matrilysin-fetch.service
+[Service]
+Type=oneshot
+User=matrilysin
+ExecStart=/opt/matrilysin/.venv/bin/matrilysin fetch \
+    --workdir /var/lib/matrilysin --out /srv/feeds \
+    --base-url https://feeds.example/
+ProtectSystem=strict
+ReadWritePaths=/var/lib/matrilysin /srv/feeds
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# matrilysin-fetch.timer
+[Timer]
+OnCalendar=hourly
+[Install]
+WantedBy=timers.target
+```
+
+Run `matrilysin fetch --self-test` with the same paths after installing or
+upgrading ffmpeg. Logs are JSON, one line each, in the journal.
+
+## Tests
 
 ```sh
 uv run python -m unittest discover -s tests -v
