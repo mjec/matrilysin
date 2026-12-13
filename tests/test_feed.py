@@ -199,6 +199,17 @@ class RewriteFeedTest(unittest.TestCase):
     def test_duration_is_the_cut_files_set_or_added(self) -> None:
         self.assertEqual([i.findtext("itunes:duration", namespaces=NS) for i in self.items], ["00:40:00", "01:02:05"])
 
+    def test_an_unknown_duration_keeps_upstreams(self) -> None:
+        served = {
+            "abc-1": feed.Served(url="https://ours.example/a.mp3", length=100, duration=None),
+            "https://cdn.example/c.mp3": feed.Served(url="https://ours.example/c.mp3", length=300, duration=None),
+        }
+        channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, served)).find("channel")
+        assert channel is not None
+        self.assertEqual(
+            [i.findtext("itunes:duration", namespaces=NS) for i in channel.findall("item")], ["47:00", None]
+        )
+
     def test_item_metadata_that_is_not_about_timing_or_audio_stays(self) -> None:
         self.assertEqual(self.items[0].findtext("itunes:episode", namespaces=NS), "12")
         self.assertEqual(self.items[0].findtext("guid"), "abc-1")

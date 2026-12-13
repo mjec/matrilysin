@@ -6,8 +6,8 @@ rewrite_feed's rules: a podcast app must only ever reach our cut audio.
 - Only the items we serve stay, in upstream order: filtered, unprocessed and
   pruned episodes are gone.
 - Each item's enclosure points at our file, with its length; extra enclosures
-  go. itunes:duration is the cut file's. An item with no guid gets its upstream
-  enclosure URL as one, since that was its identity.
+  go. itunes:duration is the cut file's, when known. An item with no guid gets
+  its upstream enclosure URL as one, since that was its identity.
 - Other routes to the uncut audio (media:content, media:group,
   podcast:alternateEnclosure) go, and so does metadata timed against it
   (chapters, transcripts, soundbites), which no longer lines up.
@@ -64,7 +64,7 @@ class Served:
 
     url: str
     length: int  # bytes
-    duration: float  # seconds
+    duration: float | None  # seconds; None keeps upstream's, if any
 
 
 def item_guid(item: ElementTree.Element, url: str) -> str:
@@ -178,10 +178,11 @@ def serve_item(item: ElementTree.Element, served: Served) -> None:
         guid.text = item_guid(item, enclosures[0].get("url", ""))
     enclosures[0].set("url", served.url)
     enclosures[0].set("length", str(served.length))
-    duration = item.find(f"{{{ITUNES}}}duration")
-    if duration is None:
-        duration = ElementTree.SubElement(item, f"{{{ITUNES}}}duration")
-    duration.text = hms(served.duration)
+    if served.duration is not None:
+        duration = item.find(f"{{{ITUNES}}}duration")
+        if duration is None:
+            duration = ElementTree.SubElement(item, f"{{{ITUNES}}}duration")
+        duration.text = hms(served.duration)
 
 
 def hms(seconds: float) -> str:
