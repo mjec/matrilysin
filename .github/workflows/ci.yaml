@@ -9,21 +9,45 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  python:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        # The oldest Python pyproject.toml allows, and the newest.
+        # The oldest Python pyproject.toml allows, and the newest. They resolve
+        # different numpy and scipy-stubs, so pyright runs on each.
         python: ["3.11", "3.14"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      # pyright comes from npm, and the unittest suite runs the JS tests too.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: uv sync --locked --python ${{ matrix.python }}
       - name: Lint
-        run: uvx ruff check --select F,E9 .
-      - name: Python tests
-        run: uv run --locked --python ${{ matrix.python }} python -m unittest discover -s tests -v
+        run: uv run ruff check .
+      - name: Type check
+        run: npx pyright
+      - name: Tests
+        run: uv run python -m unittest discover -s tests -v
+
+  js:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Type check
+        run: npx tsc -p .
+      - name: Lint
+        run: npx eslint .
       # Run on its own, not only via test_cue_plot_js.py, which skips quietly
       # where Node is missing: here a missing Node should fail the build.
-      - name: JS tests
+      - name: Tests
         run: node --test tests/cue_plot.test.js
