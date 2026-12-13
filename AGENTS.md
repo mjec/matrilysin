@@ -17,7 +17,7 @@ before changing how cuts are planned, and keep it in step with the code.
 
 ## Layout
 
-The package is `src/matrilysin/`, built with uv_build. The first four modules
+The package is `src/matrilysin/`, built with uv_build. The first five modules
 are what the fetcher will share; the last two are tools.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
@@ -25,8 +25,10 @@ are what the fetcher will share; the last two are tools.
 - `plan.py`: the cut planner, from matches to cuts. Its docstring is the spec.
 - `feed.py`: parsing a podcast feed into episodes.
 - `audio.py`: the ffmpeg calls, to decode and to stream-copy cuts.
-- `trial.py`: `cue-trial`, the do-nothing trial. It holds shows.toml config,
-  sampling, the steps and the prompts.
+- `shows.py`: shows.toml, the per-show config: loading, validation, defaults
+  and the exclude filter.
+- `trial.py`: `cue-trial`, the do-nothing trial: sampling, the steps and the
+  prompts.
 - `plot.py`: `cue-plot`, the interactive score-vs-time page. It inlines
   `plot.js` (package data) into the HTML as-is, so there is no JS build: types
   live in JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts`
