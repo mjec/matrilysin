@@ -4,7 +4,8 @@ serve in place of the upstream one.
 rewrite_feed's rules: a podcast app must only ever reach our cut audio.
 
 - Only the items we serve stay, in upstream order: filtered, unprocessed and
-  pruned episodes are gone. A served episode upstream no longer lists comes
+  pruned episodes are gone. An episode is an item that's the channel's child;
+  an item anywhere else goes too. A served episode upstream no longer lists comes
   back from its saved item (items_by_guid), after the rest, newest first.
 - Each item's enclosure points at our file, with its length; extra enclosures
   go. itunes:duration is the cut file's, when known. An item with no guid gets
@@ -44,6 +45,9 @@ ATOM = "http://www.w3.org/2005/Atom"
 MEDIA = "http://search.yahoo.com/mrss/"
 PODCAST = "https://podcastindex.org/namespace/1.0"
 PSC = "http://podlove.org/simple-chapters"
+
+# RSS's episodes: items that are the channel's children, from the root <rss>.
+CHANNEL_ITEMS = "channel/item"
 
 DROP_FROM_ITEM = {
     f"{{{MEDIA}}}content",
@@ -128,7 +132,7 @@ def parse_feed(xml_bytes: bytes) -> list[Episode]:
     check_untrusted(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     eps: list[Episode] = []
-    for item in root.iter("item"):
+    for item in root.iterfind(CHANNEL_ITEMS):
         enc = item.find("enclosure")
         url = enc.get("url") if enc is not None else None
         if not url or urllib.parse.urlparse(url).scheme not in ENCLOSURE_SCHEMES:
@@ -179,6 +183,7 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
             el = ElementTree.fromstring(s.item)
             serve_item(el, s)
             kept.append(el)
+    drop_stray_items(root, channel)
     # Upstream lists newest first, and what it dropped is older still.
     channel.extend(sorted(kept, key=published, reverse=True))
     first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
@@ -187,6 +192,15 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     channel.insert(first_item, block)
     ElementTree.indent(root)  # added and removed elements leave ragged whitespace
     return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def drop_stray_items(root: ElementTree.Element, channel: ElementTree.Element) -> None:
+    """Remove every item that isn't the channel's child: not an episode to us,
+    but an app that looks for items anywhere would find upstream's audio."""
+    for parent in root.iter():
+        if parent is not channel:
+            for el in [el for el in parent if el.tag == "item"]:
+                parent.remove(el)
 
 
 def serve_item(item: ElementTree.Element, served: Served) -> None:
@@ -217,7 +231,7 @@ def items_by_guid(xml_bytes: bytes) -> dict[str, bytes]:
     check_untrusted(xml_bytes)
     register_prefixes(xml_bytes)
     items: dict[str, bytes] = {}
-    for item in ElementTree.fromstring(xml_bytes).iter("item"):
+    for item in ElementTree.fromstring(xml_bytes).iterfind(CHANNEL_ITEMS):
         enc = item.find("enclosure")
         url = enc.get("url") if enc is not None else None
         if url:

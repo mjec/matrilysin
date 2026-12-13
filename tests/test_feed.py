@@ -304,5 +304,36 @@ class RewriteFeedTest(unittest.TestCase):
         self.assertEqual(channel.findtext("title"), "Show")
 
 
+STRAY = b"""<?xml version="1.0"?>
+<rss version="2.0" xmlns:x="urn:x">
+<channel>
+  <title>Show</title>
+  <item><guid>direct</guid><enclosure url="https://cdn.example/direct.mp3"/></item>
+  <x:wrap><item><guid>nested</guid><enclosure url="https://cdn.example/nested.mp3"/></item></x:wrap>
+</channel>
+<item><guid>outside</guid><enclosure url="https://cdn.example/outside.mp3"/></item>
+</rss>
+"""
+
+
+class StrayItemsTest(unittest.TestCase):
+    """RSS items are the channel's children. Items anywhere else are not
+    episodes, and must not survive the rewrite with upstream's audio."""
+
+    def test_parse_feed_reads_only_the_channels_items(self) -> None:
+        self.assertEqual([e.guid for e in feed.parse_feed(STRAY)], ["direct"])
+
+    def test_items_by_guid_keeps_only_the_channels_items(self) -> None:
+        self.assertEqual(set(feed.items_by_guid(STRAY)), {"direct"})
+
+    def test_rewrite_feed_drops_items_anywhere_else(self) -> None:
+        ours = feed.Served(url="https://ours.example/x.mp3", length=1, duration=1)
+        xml = feed.rewrite_feed(STRAY, {"direct": ours, "nested": ours, "outside": ours})
+        self.assertNotIn(b"cdn.example", xml)
+        root = ElementTree.fromstring(xml)
+        self.assertEqual([i.findtext("guid") for i in root.iter("item")], ["direct"])
+        self.assertIsNotNone(root.find("channel/{urn:x}wrap"))  # unknown elements stay, as ever
+
+
 if __name__ == "__main__":
     unittest.main()
