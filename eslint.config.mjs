@@ -7,16 +7,20 @@ export default tseslint.config(
   { ignores: ["node_modules/", ".venv/"] },
   js.configs.recommended,
   {
-    files: ["cue_plot.js"],
+    files: ["**/*.js"],
     extends: [tseslint.configs.strictTypeChecked],
     languageOptions: {
-      sourceType: "script",
-      globals: { ...globals.browser, module: "readonly" },
+      sourceType: "commonjs",
       parserOptions: { projectService: true, tsconfigRootDir: import.meta.dirname },
     },
   },
   {
+    files: ["cue_plot.js"],
+    // Runs in the page, and is require()d by the tests.
+    languageOptions: { globals: { ...globals.browser, module: "readonly" } },
+  },
+  {
     files: ["tests/**/*.js"],
-    languageOptions: { sourceType: "commonjs", globals: globals.node },
+    languageOptions: { globals: globals.node },
   },
 );

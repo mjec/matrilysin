@@ -12,8 +12,8 @@
     "noUnusedParameters": true,
     "target": "ES2022",
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
-    "module": "preserve",
-    "types": []
+    "module": "nodenext",
+    "types": ["node"]
   },
-  "include": ["cue_plot.js"]
+  "include": ["cue_plot.js", "tests/*.js"]
 }
