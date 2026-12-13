@@ -1,0 +1,108 @@
+"""Find cue clips in episode audio.
+
+Matching is normalised cross-correlation (cosine similarity, 1.0 = the identical
+waveform) on 8 kHz mono, so a quiet cue under a loud show still scores near 1.0
+and loud speech does not. A cue scores thresh or more to count on its own.
+"""
+import dataclasses
+from typing import Any
+
+import numpy as np
+import numpy.typing as npt
+from scipy import signal
+
+RATE = 8000
+CHUNK_SECONDS = 600  # similarity() works through this much audio at a time
+POOL_SAMPLES = RATE // 100  # find_cue looks for peaks among 10 ms block maxima
+DEFAULT_THRESH = 0.8
+
+# Decoded audio: int16 from ffmpeg, but tests and plot pass floats too.
+Audio = npt.NDArray[np.integer[Any] | np.floating[Any]]
+# One normalised cross-correlation score per lag.
+Scores = npt.NDArray[np.float32]
+
+
+@dataclasses.dataclass(frozen=True)
+class Match:
+    start: float
+    end: float
+    score: float
+
+
+def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> Scores:
+    """Normalised cross-correlation of needle against every window of hay.
+
+    Returns one float32 score per lag: index k is the cosine similarity of the cue
+    starting at sample k (1.0 = the identical waveform). Windows that are near
+    silence score 0.
+
+    Works through hay chunk lags at a time, so the float64 working arrays stay the
+    size of one chunk however long the episode: a 4.6-hour episode scored in one
+    go needed over 5 GB.
+    """
+    needle64 = np.asarray(needle, dtype=np.float64)
+    n = needle64.size
+    lags = hay.size - n + 1
+    score = np.zeros(max(lags, 0), dtype=np.float32)
+    needle_energy = float(np.dot(needle64, needle64))
+    # Below this the window is near silence, and its score would be noise over noise.
+    silence = needle_energy * 1e-4
+    reversed_needle = needle64[::-1]
+    for start in range(0, max(lags, 0), chunk):
+        stop = min(start + chunk, lags)
+        seg = np.asarray(hay[start:stop + n - 1], dtype=np.float64)
+        corr = signal.oaconvolve(seg, reversed_needle, mode="valid")
+        cum = np.concatenate(([0.0], np.cumsum(seg * seg)))
+        window_energy = cum[n:] - cum[:-n]
+        ok = window_energy > silence
+        part = np.zeros(stop - start)
+        part[ok] = corr[ok] / np.sqrt(needle_energy * window_energy[ok])
+        score[start:stop] = part
+    return score
+
+
+def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[Match], float]:
+    """Where needle occurs in hay, by normalised cross-correlation.
+
+    Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
+    peak below thresh, which says how much margin the threshold has. Peaks are at
+    least one cue-length apart, so a match's own shoulders don't count as misses.
+    """
+    n = needle.size
+    # Peak-finding on every lag of a long episode needs gigabytes (find_peaks copies
+    # to float64, and noise has a local maximum every few samples), so look for
+    # peaks among block maxima instead; each keeps its exact lag.
+    values, positions = pool_max(similarity(hay, needle), POOL_SAMPLES)
+    peaks, _ = signal.find_peaks(values, distance=max(1, n // POOL_SAMPLES))
+    matches = [Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k]))
+               for k in peaks if values[k] >= thresh]
+    misses = values[peaks][values[peaks] < thresh]
+    return matches, float(misses.max()) if misses.size else 0.0
+
+
+def pool_max(score: Scores, size: int) -> tuple[Scores, npt.NDArray[np.intp]]:
+    """(values, positions): the maximum of each run of size scores, and its index
+    in score. The last run may be short."""
+    full = score.size // size * size
+    blocks = score[:full].reshape(-1, size)
+    best = blocks.argmax(axis=1)
+    values = blocks[np.arange(best.size), best]
+    positions = best + np.arange(best.size) * size
+    if full < score.size:
+        j = int(score[full:].argmax())
+        values = np.append(values, score[full + j])
+        positions = np.append(positions, full + j)
+    return values, positions
+
+
+def far_quarter(kind: str, needle: Audio) -> tuple[Audio, int]:
+    """The show-distant quarter of a begin or end clip, and its offset in samples.
+
+    The host talks over the show-side edge of a bumper: the start of a begin cue,
+    the end of an end cue. The other edge is the one that stays clean. A bumper
+    clip has one of each: far_quarter("begin", ...) and far_quarter("end", ...).
+    """
+    q = needle.size // 4
+    if kind == "begin":
+        return needle[needle.size - q:], needle.size - q
+    return needle[:q], 0

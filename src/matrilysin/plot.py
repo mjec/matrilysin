@@ -5,7 +5,7 @@ its own quarters (--quarters adds the first and last quarter of each cue).
 
     uv run cue-plot episode.mp3 cues/begin.wav cues/end.wav --quarters -o out.html
 
-Each series is the normalised cross-correlation score (see trial.similarity)
+Each series is the normalised cross-correlation score (see match.similarity)
 at every lag, reduced to the maximum per bucket so a narrow peak is never lost to
 downsampling.
 
@@ -40,7 +40,7 @@ import numpy as np
 import numpy.typing as npt
 from scipy import signal
 
-from matrilysin import trial
+from matrilysin import match, trial
 
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -246,12 +246,12 @@ def output_format(path: str) -> str:
 # ---------------------------------------------------------------- audio
 
 
-def cue_series(hay: trial.Audio, label: str, needle: trial.Audio, bucket_s: float, thresh: float) -> Series:
-    score = trial.similarity(hay, needle)
-    spacing = max(needle.size, LABEL_SPACING_S * trial.RATE)
-    return Series(label, bucket_max(score, max(1, round(bucket_s * trial.RATE))).tolist(),
-                  peaks_above(score, trial.RATE, thresh, spacing),
-                  spacing_s=spacing / trial.RATE)
+def cue_series(hay: match.Audio, label: str, needle: match.Audio, bucket_s: float, thresh: float) -> Series:
+    score = match.similarity(hay, needle)
+    spacing = max(needle.size, LABEL_SPACING_S * match.RATE)
+    return Series(label, bucket_max(score, max(1, round(bucket_s * match.RATE))).tolist(),
+                  peaks_above(score, match.RATE, thresh, spacing),
+                  spacing_s=spacing / match.RATE)
 
 
 def main() -> None:
@@ -260,7 +260,7 @@ def main() -> None:
     ap.add_argument("cues", nargs="+", metavar="CUE", help="cue clip(s), one series each")
     ap.add_argument("--quarters", action="store_true",
                     help="also plot the first and last quarter of each cue")
-    ap.add_argument("--thresh", type=float, default=trial.DEFAULT_THRESH,
+    ap.add_argument("--thresh", type=float, default=match.DEFAULT_THRESH,
                     help="threshold line, and the floor for labelled peaks (default: %(default)s)")
     ap.add_argument("--bucket", type=float,
                     help="seconds per plotted point; the max score in each is kept "
@@ -294,7 +294,7 @@ def main() -> None:
             f.write(build_svg(series, bucket, args.thresh))
         else:
             f.write(build_html(series, bucket, args.thresh, os.path.basename(args.episode),
-                               duration=hay.size / trial.RATE))
+                               duration=hay.size / match.RATE))
     print(f"wrote {out}")
     for s in series:
         print(f"  {s.label}: " + (", ".join(f"{trial.fmt_ts(t)} ({v:.2f})" for t, v in s.peaks) or "no peak"))

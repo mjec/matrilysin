@@ -1,0 +1,110 @@
+"""Tests for the matcher: similarity scores and finding cues.
+
+Run from the repository root:
+    uv run python -m unittest discover -s tests -v
+"""
+import unittest
+
+import numpy as np
+
+from matrilysin import match
+
+
+class FindCueTest(unittest.TestCase):
+    RATE = 1000
+
+    def setUp(self) -> None:
+        rng = np.random.default_rng(1)
+        # A cue 20 dB quieter than the "show": the case cutbynoise's unnormalised score missed.
+        self.cue = 300 * rng.standard_normal(2 * self.RATE)
+        self.hay = 3000 * rng.standard_normal(120 * self.RATE)
+        for at in (30, 80):
+            self.hay[at * self.RATE:at * self.RATE + self.cue.size] = self.cue
+
+    def test_finds_a_quiet_cue_in_loud_audio_with_a_score_near_one(self) -> None:
+        matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([(x.start, x.end) for x in matches], [(30.0, 32.0), (80.0, 82.0)])
+        for x in matches:
+            self.assertGreater(x.score, 0.99)
+        self.assertLess(best_miss, 0.2)
+
+    def test_a_partial_cue_scores_lower_than_a_whole_one(self) -> None:
+        self.hay[80 * self.RATE + self.RATE:80 * self.RATE + self.cue.size] = 0  # second half gone
+        matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([x.start for x in matches], [30.0])
+        self.assertGreater(best_miss, 0.5)
+
+    def test_digital_silence_scores_zero_not_nan(self) -> None:
+        hay = np.zeros(10 * self.RATE)
+        hay[5 * self.RATE:5 * self.RATE + self.cue.size] = self.cue
+        matches, best_miss = match.find_cue(hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([x.start for x in matches], [5.0])
+        self.assertFalse(np.isnan(best_miss))
+
+
+class SimilarityTest(unittest.TestCase):
+    RATE = 1000
+
+    def setUp(self) -> None:
+        rng = np.random.default_rng(2)
+        self.cue = 300 * rng.standard_normal(self.RATE)
+        self.hay = 3000 * rng.standard_normal(20 * self.RATE)
+        self.hay[5 * self.RATE:6 * self.RATE] = self.cue
+
+    def test_one_score_per_lag_and_a_cue_scores_one_at_its_position(self) -> None:
+        score = match.similarity(self.hay, self.cue)
+        self.assertEqual(score.size, self.hay.size - self.cue.size + 1)
+        self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
+        self.assertEqual(int(np.argmax(score)), 5 * self.RATE)
+        self.assertLess(np.abs(np.delete(score, 5 * self.RATE)).max(), 0.5)
+
+    def test_near_silent_windows_score_zero_not_nan(self) -> None:
+        hay = np.zeros(10 * self.RATE)
+        hay[5 * self.RATE:6 * self.RATE] = self.cue
+        score = match.similarity(hay, self.cue)
+        self.assertFalse(np.isnan(score).any())
+        self.assertEqual(score[0], 0.0)
+        self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
+
+    def test_chunked_scores_match_unchunked_across_boundaries(self) -> None:
+        whole = match.similarity(self.hay, self.cue, chunk=10**9)
+        # chunks of 5.5 s put a boundary inside the cue; 0.3 s is shorter than the cue itself
+        for chunk in (5500, 300):
+            chunked = match.similarity(self.hay, self.cue, chunk=chunk)
+            self.assertEqual(chunked.shape, whole.shape)
+            np.testing.assert_allclose(chunked, whole, atol=1e-5)
+
+    def test_scores_are_float32_and_int16_audio_works(self) -> None:
+        score = match.similarity(self.hay.astype(np.int16), self.cue.astype(np.int16))
+        self.assertEqual(score.dtype, np.float32)
+        self.assertGreater(score[5 * self.RATE], 0.999)
+
+    def test_hay_shorter_than_cue_gives_no_scores(self) -> None:
+        self.assertEqual(match.similarity(self.cue[:10], self.cue).size, 0)
+
+
+class PoolMaxTest(unittest.TestCase):
+    def test_max_and_its_exact_position_per_block(self) -> None:
+        score = np.array([0.1, 0.9, 0.2, 0.3, 0.8, 0.4, 0.5], dtype=np.float32)
+        values, positions = match.pool_max(score, 3)
+        np.testing.assert_allclose(values, [0.9, 0.8, 0.5])
+        self.assertEqual(positions.tolist(), [1, 4, 6])
+
+    def test_exact_multiple_and_empty(self) -> None:
+        values, positions = match.pool_max(np.array([0.2, 0.1, 0.3, 0.4], dtype=np.float32), 2)
+        self.assertEqual(positions.tolist(), [0, 3])
+        values, positions = match.pool_max(np.zeros(0, dtype=np.float32), 2)
+        self.assertEqual((values.size, positions.size), (0, 0))
+
+
+class FarQuarterTest(unittest.TestCase):
+    def test_begin_keeps_its_last_quarter_and_end_its_first(self) -> None:
+        cue = np.arange(8.0)
+        sub, offset = match.far_quarter("begin", cue)
+        self.assertEqual((sub.tolist(), offset), ([6.0, 7.0], 6))
+        sub, offset = match.far_quarter("end", cue)
+        self.assertEqual((sub.tolist(), offset), ([0.0, 1.0], 0))
+
+
+if __name__ == "__main__":
+    unittest.main()
