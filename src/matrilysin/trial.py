@@ -44,9 +44,9 @@ from typing import Any
 
 from matrilysin import plan
 from matrilysin.audio import decode, write_cut, write_snippet
+from matrilysin.breaks import find_breaks, load_needles
 from matrilysin.feed import Episode, episode_filename, parse_feed
-from matrilysin.match import RATE, Audio, far_quarter, find_cue
-from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments, plan_cuts
+from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments
 from matrilysin.shows import SHOWS_TOML_EXAMPLE, Show, load_shows, without_excluded
 
 RESULT_FORMAT = 7
@@ -210,26 +210,15 @@ def step_download(paths: Paths, eps: Iterable[Episode]) -> None:
         os.replace(tmp, dest)
 
 
-def load_needles(show: Show) -> tuple[dict[str, Audio], dict[str, list[Audio]]]:
-    """Each cue clip by kind, and the far quarters of the begin and end clips (and
-    the bumper clip) by the edge they find."""
-    needles: dict[str, Audio] = {k: decode(p) for k, p in show.cues.items()}
-    quarters = {
-        k: [far_quarter(k, needles[clip])[0] for clip in (k, "bumper") if clip in needles] for k in ("begin", "end")
-    }
-    return needles, quarters
-
-
 def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> None:
     os.makedirs(paths.results, exist_ok=True)
     os.makedirs(paths.cut, exist_ok=True)
-    loaded = None  # decoded on the first episode that needs them
+    needles = None  # decoded on the first episode that needs them
     for e in eps:
         if current_result(paths.result(e)) and not rerun:
             continue
-        if loaded is None:
-            loaded = load_needles(show)
-        needles, quarters = loaded
+        if needles is None:
+            needles = load_needles(show)
         say(f"  Matching: {os.path.basename(paths.episode(e))}")
         previous: Result | None = read_json(paths.result(e)) if os.path.exists(paths.result(e)) else None
         t0 = time.monotonic()
@@ -255,40 +244,20 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
         if os.path.exists(paths.cut_file(e)):
             os.remove(paths.cut_file(e))
         try:
-            hay = decode(paths.episode(e))
-            duration = hay.size / RATE
-            found = {k: find_cue(hay, n, RATE, show.thresh) for k, n in needles.items()}
-            matches = {k: ms for k, (ms, _) in found.items()}
-            partials = {
-                k: sorted((x for q in qs for x in find_cue(hay, q, RATE, show.rescue_thresh)[0]), key=lambda x: x.start)
-                for k, qs in quarters.items()
-                if qs
-            }
-            cuts, notes = plan_cuts(
-                matches,
-                partials,
-                duration,
-                show.max_head,
-                show.max_break,
-                show.max_tail,
-                show.thresh,
-                show.rescue_thresh,
-                show.clear_zone,
-                show.min_gap,
-            )
+            found = find_breaks(decode(paths.episode(e)), needles, show)
             result.update(
-                duration=duration,
-                matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in matches.items()},
-                partials={k: [dataclasses.asdict(x) for x in ms] for k, ms in partials.items()},
-                best_miss={k: round(miss, 3) for k, (_, miss) in found.items()},
-                cuts=[dataclasses.asdict(c) for c in cuts],
-                plan_notes=notes,
+                duration=found.duration,
+                matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in found.matches.items()},
+                partials={k: [dataclasses.asdict(x) for x in ms] for k, ms in found.partials.items()},
+                best_miss={k: round(miss, 3) for k, miss in found.best_miss.items()},
+                cuts=[dataclasses.asdict(c) for c in found.cuts],
+                plan_notes=found.notes,
             )
-            if cuts:
-                write_cut(paths.episode(e), paths.cut_file(e), keep_segments(cuts, duration))
+            if found.cuts:
+                write_cut(paths.episode(e), paths.cut_file(e), keep_segments(found.cuts, found.duration))
                 os.makedirs(trash)
                 ext = os.path.splitext(paths.episode(e))[1]
-                for i, c in enumerate(cuts, 1):
+                for i, c in enumerate(found.cuts, 1):
                     write_snippet(paths.episode(e), os.path.join(trash, f"{i:02}-{c.kind}{ext}"), c.start, c.end)
         except RuntimeError as err:
             result["error"] = str(err)
