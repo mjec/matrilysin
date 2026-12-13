@@ -8,13 +8,14 @@ import os
 import sys
 import tempfile
 import unittest
+from typing import Any, ClassVar
 
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import cue_trial as c  # noqa: E402
+import cue_trial as c
 
-UTC = datetime.timezone.utc
+UTC = datetime.UTC
 
 
 def ep(day, title="t", guid=None):
@@ -154,8 +155,8 @@ class FarQuarterTest(unittest.TestCase):
 
 
 class PlanCutsTest(unittest.TestCase):
-    LIMITS = dict(max_head=120, max_break=300, max_tail=200, thresh=0.8, rescue_thresh=0.8, clear_zone=30,
-                  min_gap=30)
+    LIMITS: ClassVar[dict[str, Any]] = {"max_head": 120, "max_break": 300, "max_tail": 200, "thresh": 0.8,
+                                        "rescue_thresh": 0.8, "clear_zone": 30, "min_gap": 30}
 
     def plan(self, duration=3000, partials=None, **matches):
         return c.plan_cuts(matches, partials or {}, duration, **self.LIMITS)
@@ -220,7 +221,7 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual(notes, ["ignored 2 begin/end match(es) within 30 s of the head, tail or file edge"])
 
     def test_rescue_quarters_in_the_clear_zone_are_ignored_too(self):
-        cuts, notes = self.plan(duration=1000, end=[m(700, 702)], begin=[], tail=[m(900, 903)],
+        cuts, _ = self.plan(duration=1000, end=[m(700, 702)], begin=[], tail=[m(900, 903)],
                                 partials={"end": [m(880, 881, 1.0)], "begin": [m(500, 501, 1.0)]})
         self.assertEqual(cuts, [c.Cut(500, 702, "break"), c.Cut(900, 1000, "tail")])
 
@@ -514,7 +515,7 @@ class LoadShowsTest(unittest.TestCase):
             c.load_shows(p)
 
     def test_a_bumper_clip_can_have_a_begin_or_end_clip_alongside(self):
-        d, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\n'
+        _, p = self.write('[bb]\nfeed = "f"\nbumper = "s.wav"\nbegin = "b.wav"\nmax_break = 300\n'
                           'max_tail = 420\n')
         s = c.load_shows(p)["bb"]
         self.assertEqual(set(s.cues), {"bumper", "begin"})

@@ -35,10 +35,10 @@ import sys
 from dataclasses import dataclass
 
 import numpy as np
-import scipy.signal as signal
+from scipy import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import cue_trial  # noqa: E402
+import cue_trial
 
 PALETTE = ("#0072B2", "#D55E00", "#009E73", "#CC79A7", "#E69F00", "#56B4E9", "#7A7A00", "#444444")
 TICK_STEPS = (1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200)
@@ -82,7 +82,7 @@ def ticks(duration):
     return list(range(0, int(duration) + 1, step))
 
 
-def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):
+def build_svg(series, bucket_s, thresh, width=1600, height=520, legend=True):  # noqa: PLR0913, PLR0917
     """SVG text for the series; x is seconds from the start, y is score 0 to 1.
 
     Each series' line and peak labels are one group, id series-<i>, so a page can

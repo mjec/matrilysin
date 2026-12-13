@@ -84,7 +84,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 import numpy as np
-import scipy.signal as signal
+from scipy import signal
 
 RESULT_FORMAT = 7
 RATE = 8000
@@ -101,7 +101,8 @@ USER_AGENT = "cue-trial/0.4"
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break",
              "tail": "max_tail"}
-SHOW_KEYS = {"feed", "exclude", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes", *CUE_KINDS, *LIMIT_FOR.values()}
+SHOW_KEYS = {"feed", "exclude", "thresh", "rescue_thresh", "clear_zone", "min_gap", "episodes",
+             *CUE_KINDS, *LIMIT_FOR.values()}
 VERDICTS = {
     "g": "good",
     "m": "missed an ad",
@@ -183,7 +184,7 @@ class Cut:
 # ---------------------------------------------------------------- pure logic
 
 
-def load_shows(path):
+def load_shows(path):  # noqa: PLR0912 -- one check after another
     """Read shows.toml into {name: Show}; paths resolve against its directory."""
     base = os.path.dirname(os.path.abspath(path))
     with open(path, "rb") as f:
@@ -380,8 +381,8 @@ def bumpers(matches, notes, merge_gap=MERGE_GAP):
     return found
 
 
-def plan_cuts(matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh,
-              clear_zone, min_gap):
+def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring; splitting it hides the order
+        matches, partials, duration, max_head, max_break, max_tail, thresh, rescue_thresh, clear_zone, min_gap):
     """Turn cue matches into cuts.
 
     matches: {kind: [Match]} of whole clips, for the configured kinds. Only those
@@ -570,7 +571,7 @@ def parse_feed(xml_bytes):
         pub = item.findtext("pubDate")
         published = email.utils.parsedate_to_datetime(pub) if pub else datetime.datetime.min
         if published.tzinfo is None:
-            published = published.replace(tzinfo=datetime.timezone.utc)
+            published = published.replace(tzinfo=datetime.UTC)
         eps.append(Episode(guid=guid, title=title, published=published.isoformat(), url=enc.get("url")))
     if not eps:
         raise ValueError("feed has no items with an enclosure")
@@ -603,7 +604,7 @@ def episode_filename(ep):
 
 
 def fmt_ts(seconds):
-    s = int(round(seconds))
+    s = round(seconds)
     h, rem = divmod(s, 3600)
     m, s = divmod(rem, 60)
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
@@ -618,7 +619,7 @@ def decode(path):
     chunk at a time."""
     p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", path, "-vn",
                         "-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"],
-                       capture_output=True)
+                       capture_output=True, check=False)
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg could not decode {path}: {p.stderr.decode(errors='replace').strip()}")
     return np.frombuffer(p.stdout, np.int16)
@@ -626,7 +627,7 @@ def decode(path):
 
 def ffmpeg(*args):
     p = subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *args],
-                       capture_output=True, text=True)
+                       capture_output=True, text=True, check=False)
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg {shlex.join(args)} failed: {p.stderr.strip()}")
 
@@ -681,7 +682,7 @@ def write_json(path, data):
 # ---------------------------------------------------------------- steps
 
 
-class SkipShow(Exception):
+class SkipShow(Exception):  # noqa: N818 -- control flow, not an error
     pass
 
 
@@ -879,7 +880,7 @@ def step_review(workdir, show, paths, eps):
             for f in sorted(os.listdir(trash)):
                 say(f"      {rel(os.path.join(trash, f))}")
             say(f"    joins in {rel(paths.cut_file(e))}, each show -> show, no ad tail or clipped words:")
-            for c, t in zip(cuts, cut_points_in_output(cuts)):
+            for c, t in zip(cuts, cut_points_in_output(cuts), strict=True):
                 say(f"      {fmt_ts(max(t - 8, 0))} - {fmt_ts(t + 8)}  ({c.kind} removed at {fmt_ts(t)})")
         say(f"  Original, to spot-check for missed ads: {rel(paths.episode(e))}")
         key = ask("  Verdict: " + ", ".join(f"[{k}] {v}" for k, v in VERDICTS.items()) + ": ", VERDICTS)

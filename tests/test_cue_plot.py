@@ -16,7 +16,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-import cue_plot as p  # noqa: E402
+import cue_plot as p
 
 SVG = "{http://www.w3.org/2000/svg}"
 
@@ -111,7 +111,7 @@ class EncodeScoresTest(unittest.TestCase):
         raw = base64.b64decode(p.encode_scores(ys))
         back = [b / 255 for b in raw]
         self.assertEqual(len(back), len(ys))
-        for got, want in zip(back, [0.0, 0.5, 0.123, 1.0, 0.0, 1.0]):
+        for got, want in zip(back, [0.0, 0.5, 0.123, 1.0, 0.0, 1.0], strict=True):
             self.assertAlmostEqual(got, want, delta=0.5 / 255)
 
 
