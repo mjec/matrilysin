@@ -247,8 +247,10 @@ def build_html(
             for i, s in enumerate(series)
         ],
     }
-    # "<\/" is still "</" to JSON, but can't close the script element early.
-    data = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
+    # No "<" at all, so no markup: "\u003c" is still "<" to JSON. Escaping "</"
+    # alone would miss "<!--<script", after which the real </script> doesn't
+    # close the element.
+    data = json.dumps(payload, ensure_ascii=False).replace("<", "\\u003c")
     script = resources.files(__package__).joinpath("plot.js").read_text(encoding="utf-8")
     return PAGE_TEMPLATE.replace("@TITLE@", html.escape(title)).replace("@PAYLOAD@", data).replace("@SCRIPT@", script)
 

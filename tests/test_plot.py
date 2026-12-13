@@ -148,9 +148,19 @@ class BuildHtmlTest(unittest.TestCase):
         self.assertEqual(len({s["colour"] for s in data["series"]}), 2)
         self.assertEqual(list(base64.b64decode(data["series"][0]["scores"])), [0, 255])
 
-    def test_payload_cannot_close_its_script_tag_and_title_is_escaped(self) -> None:
+    def test_payload_cannot_close_its_script_tag(self) -> None:
+        self.assertNotIn("</", payload_of(self.build()))
+
+    def test_payload_has_no_markup_at_all(self) -> None:
+        # "<!--" then "<script" puts the parser in a state where the real
+        # </script> no longer closes the element; escaping "</" alone misses it.
+        label = "x<!--<script>.wav"
+        doc = p.build_html([p.Series(label, [0.5], [])], bucket_s=0.05, thresh=0.8, title="t")
+        self.assertNotIn("<", payload_of(doc))
+        self.assertEqual(json.loads(payload_of(doc))["series"][0]["label"], label)
+
+    def test_title_is_escaped(self) -> None:
         doc = self.build()
-        self.assertNotIn("</", payload_of(doc))
         self.assertIn("<title>ep&lt;1&gt;.mp3", doc)
 
 
