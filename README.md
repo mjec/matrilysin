@@ -13,8 +13,8 @@ So far this is two tools for trying cues against real episodes:
 - `cue-plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
 
-Both need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. Run them from the
-repository root:
+Both need [uv](https://docs.astral.sh/uv/) and `ffmpeg`. They're the
+`matrilysin` package's commands; run them from the repository root:
 
 ```sh
 uv run cue-trial --workdir ~/cue-trial
@@ -42,7 +42,7 @@ npm run check   # typecheck, lint, test
   it has numpy. But building and deploying it is clumsier than shipping a
   single binary. Go would give us easy static binaries from CI. Rust would give
   us those too, plus WebAssembly, so the browser could run the same matcher and
-  cutter interactively, growing `cue_plot` into a tuning tool. To decide
+  cutter interactively, growing `cue-plot` into a tuning tool. To decide
   before the fetcher is written, since that's the bulk of the new code.
 - **Title filter.** The fetcher needs a per-feed title regex filter. Still open:
   whether it supports `include` as well as `exclude`, and whether filtered

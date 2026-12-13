@@ -13,20 +13,30 @@ exists, for history and open decisions.
 not. Every ambiguity resolves to leaving audio in. A change that cuts more
 needs evidence it never cuts show content.
 
-`cue_trial.py`'s docstring is the spec for the cut planner. Read it before
+`src/matrilysin/plan.py`'s docstring is the spec for the cut planner. Read it before
 changing how cuts are planned, and keep it in step with the code.
 
 ## Layout
 
-- `cue_trial.py`: the do-nothing trial script, holding the matcher and the cut
-  planner.
-- `cue_plot.py`: writes the interactive score-vs-time page. It inlines
-  `cue_plot.js` into the HTML as-is, so there is no JS build: types live in
-  JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts` without
-  deciding on a build step first.
-- `tests/`: stdlib `unittest` for Python, and `node --test` for the JS.
-  `test_cue_plot_js.py` runs the JS tests from unittest, and skips them if
-  Node is missing.
+The package is `src/matrilysin/`, built with uv_build. The first four modules
+are what the fetcher will share; the last two are tools.
+
+- `match.py`: the matcher. Normalised cross-correlation of a cue clip against
+  episode audio, and the peaks that count as matches.
+- `plan.py`: the cut planner, from matches to cuts. Its docstring is the spec.
+- `feed.py`: parsing a podcast feed into episodes.
+- `audio.py`: the ffmpeg calls, to decode and to stream-copy cuts.
+- `trial.py`: `cue-trial`, the do-nothing trial. It holds shows.toml config,
+  sampling, the steps and the prompts.
+- `plot.py`: `cue-plot`, the interactive score-vs-time page. It inlines
+  `plot.js` (package data) into the HTML as-is, so there is no JS build: types
+  live in JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts`
+  without deciding on a build step first.
+
+`tests/` has one test file per module: stdlib `unittest` for Python, and
+`node --test` for the JS. `test_plot_js.py` runs the JS tests from unittest,
+and skips them if Node is missing. Tests import the installed package (`uv
+sync` installs it editable), never through `sys.path`.
 
 ## Commands
 
@@ -34,7 +44,8 @@ Python goes through uv, never a global interpreter or pip. JS tooling and
 pyright come from npm.
 
 ```sh
-uv sync                      # Python env (.venv)
+uv sync                      # Python env (.venv), package installed editable
+uv run cue-trial --help      # the tools
 npm ci                       # tsc, eslint, pyright
 npm test                     # unittest + node --test
 npm run typecheck            # tsc + pyright (strict)
@@ -51,8 +62,8 @@ deployment installs ffmpeg anyway (`apk add ffmpeg`).
 
 - **Tests first.** Write or change the test, see it fail, then the code.
 - **Ask before adding a dependency**, runtime or dev. Approved: numpy, scipy;
-  dev: ruff, pyright, typescript, eslint, @eslint/js, typescript-eslint,
-  globals.
+  dev: ruff, scipy-stubs, pyright, typescript, eslint, @eslint/js,
+  typescript-eslint, globals, @types/node; build: uv_build.
 - **Say so if there's a simpler way.** Treat a request as the goal, not the
   mechanism, and raise the alternative before writing code.
 - **Never commit audio.** Episodes and cue clips are copyrighted;
