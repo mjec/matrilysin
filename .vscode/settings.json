@@ -13,7 +13,9 @@
 
   "python.testing.unittestEnabled": true,
   "python.testing.pytestEnabled": false,
-  "python.testing.unittestArgs": ["-v", "-s", "tests", "-p", "test_*.py"],
+  // One configuration per folder is all the extension allows, so discover from
+  // the root: the Testing pane shows tests/ and smoke/ (which needs ffmpeg).
+  "python.testing.unittestArgs": ["-v", "-s", ".", "-t", ".", "-p", "test_*.py"],
   "[python]": {
     "editor.defaultFormatter": "charliermarsh.ruff",
     "editor.formatOnSave": true,

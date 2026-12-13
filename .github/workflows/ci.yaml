@@ -36,6 +36,20 @@ jobs:
       - name: Tests
         run: uv run python -m unittest discover -s tests -v
 
+  # Runs audio.py against a real ffmpeg. One Python is enough: this tests
+  # ffmpeg's behaviour, not the code's across versions.
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: ffmpeg -version | head -1
+      - run: uv sync --locked
+      - name: Smoke tests
+        run: uv run python -m unittest discover -s smoke -t . -v
+
   js:
     runs-on: ubuntu-latest
     steps:

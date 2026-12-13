@@ -37,6 +37,12 @@ are what the fetcher will share; the last two are tools.
 and skips them if Node is missing. Tests import the installed package
 (`uv sync` installs it editable), never through `sys.path`.
 
+`smoke/` holds tests against real external tools, so far `audio.py` against
+ffmpeg. They are kept out of `tests/` so the unit tests stay fast and need
+nothing but Python and Node. They fail, rather than skip, without ffmpeg, and
+make their audio with ffmpeg's lavfi source: never commit audio for them.
+CI runs them in their own job; `npm run check` does not.
+
 ## Commands
 
 Python goes through uv, never a global interpreter or pip. JS tooling and
@@ -50,6 +56,7 @@ npm test                     # unittest + node --test
 npm run typecheck            # tsc + pyright (strict)
 npm run lint                 # eslint + ruff
 npm run check                # all of the above
+npm run smoke                # smoke/: needs ffmpeg on PATH
 ```
 
 Runtime needs `ffmpeg` on PATH. That's deliberate: the cutter stream-copies

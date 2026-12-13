@@ -30,6 +30,12 @@ uv run python -m unittest discover -s tests -v
 node --test tests/plot.test.js
 ```
 
+Smoke tests run `audio.py` against a real ffmpeg, which must be on PATH:
+
+```sh
+uv run python -m unittest discover -s smoke -t . -v
+```
+
 Type checking (pyright for Python, tsc over plot.js's JSDoc types) and
 linting (ruff, eslint) need Node's dev dependencies:
 
