@@ -41,6 +41,11 @@ select = [
     "RUF",
 ]
 
+[tool.ruff.lint.pycodestyle]
+# Docstrings and comments: prose reads better narrow, and module docstrings are
+# --help text. Write them to 80; 90 leaves slack for a long word.
+max-doc-length = 90
+
 [tool.pyright]
 include = ["src", "tests"]
 venvPath = "."

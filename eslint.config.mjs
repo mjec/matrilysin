@@ -1,11 +1,31 @@
 // @ts-check
 import js from "@eslint/js";
+import stylistic from "@stylistic/eslint-plugin";
 import globals from "globals";
 import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   { ignores: ["node_modules/", ".venv/"] },
   js.configs.recommended,
+  {
+    // Prettier formats code to 120 columns but never rewraps comments: they
+    // are wrapped at 80, and fail over 90, like the Python's (ruff's W505).
+    files: ["**/*.js", "**/*.mjs"],
+    plugins: { "@stylistic": stylistic },
+    rules: {
+      "@stylistic/max-len": [
+        "error",
+        {
+          code: 120,
+          comments: 90,
+          ignoreUrls: true,
+          ignoreStrings: true,
+          ignoreTemplateLiterals: true,
+          ignoreRegExpLiterals: true,
+        },
+      ],
+    },
+  },
   {
     files: ["**/*.js"],
     extends: [tseslint.configs.strictTypeChecked],

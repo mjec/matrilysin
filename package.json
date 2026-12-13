@@ -11,9 +11,11 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@stylistic/eslint-plugin": "^6.1.0",
     "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
     "globals": "^17.15.0",
+    "prettier": "^3.10.2",
     "pyright": "^1.1.414",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.75.0"

@@ -63,13 +63,17 @@ deployment installs ffmpeg anyway (`apk add ffmpeg`).
 - **Tests first.** Write or change the test, see it fail, then the code.
 - **Ask before adding a dependency**, runtime or dev. Approved: numpy, scipy;
   dev: ruff, scipy-stubs, pyright, typescript, eslint, @eslint/js,
-  typescript-eslint, globals, @types/node; build: uv_build.
+  typescript-eslint, globals, @types/node, prettier, @stylistic/eslint-plugin;
+  build: uv_build.
 - **Say so if there's a simpler way.** Treat a request as the goal, not the
   mechanism, and raise the alternative before writing code.
 - **Never commit audio.** Episodes and cue clips are copyrighted;
   `.gitignore` excludes audio, and trial workdirs live outside the repo.
-- **Line endings are LF** (`.gitattributes` enforces it), and lines are at
-  most 120 columns.
+- **Line endings are LF** (`.gitattributes` enforces it). Code is at most 120
+  columns, formatted by `ruff format` (Python) and Prettier (JS). Docstrings
+  and comments are wrapped at 80, and ruff and eslint fail any over 90:
+  module docstrings are --help text. Mechanical reformats go in
+  `.git-blame-ignore-revs`.
 - **Silence a type or lint finding only as a last resort:** prefer fixing it.
   If you must, suppress that one line, by rule name, with a reason.
 - The fetcher will log structured JSON, one short object per line, with no
