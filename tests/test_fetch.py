@@ -15,7 +15,7 @@ import re
 import subprocess
 import tempfile
 import unittest
-from typing import Any
+from typing import Any, cast
 from unittest import mock
 from xml.etree import ElementTree
 
@@ -54,7 +54,12 @@ def show(**changes: Any) -> shows.Show:
 
 
 def entry(e: feed.Episode, status: str = "served", **extra: Any) -> fetch.Entry:
-    return {"status": status, "episode": dataclasses.asdict(e), **extra}
+    """An entry with only the fields a test needs, hence the cast."""
+    return cast(fetch.Entry, {"status": status, "episode": fetch.record(e), **extra})
+
+
+# state.json as the tests read it back: JSON, unchecked.
+SavedState = dict[str, dict[str, Any]]
 
 
 class LogTest(unittest.TestCase):
@@ -133,9 +138,7 @@ class DownloadFailedTest(unittest.TestCase):
     def test_a_later_failure_keeps_the_first_time_and_the_latest_error(self) -> None:
         first = fetch.download_failed(None, ep(1), "connection reset", self.NOW)
         later = fetch.download_failed(first, ep(1), "HTTP Error 503", self.NOW + datetime.timedelta(days=6))
-        self.assertEqual(
-            (later["status"], later["since"], later["error"]), ("failing", self.NOW.isoformat(), "HTTP Error 503")
-        )
+        self.assertEqual(later, {**first, "error": "HTTP Error 503"})
 
     def test_failing_past_the_limit_is_rejected(self) -> None:
         # A download that trickles to the deadline holds every pass up for 30
@@ -243,7 +246,7 @@ class RunShowTest(unittest.TestCase):
         with open(src, "rb") as f, open(dest, "wb") as g:
             g.write(b"cut " + repr(keep).encode() + b" of " + f.read())
 
-    def run_show(self, s: shows.Show | None = None) -> fetch.State:
+    def run_show(self, s: shows.Show | None = None) -> SavedState:
         fetch.run_show(s or show(start=3), self.workdir, self.out, "https://ours.example/")
         with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
             return json.load(f)["episodes"]
@@ -257,7 +260,7 @@ class RunShowTest(unittest.TestCase):
             if (e := i.find("enclosure")) is not None
         ]
 
-    def read_served(self, state: fetch.State, guid: str) -> bytes:
+    def read_served(self, state: SavedState, guid: str) -> bytes:
         with open(os.path.join(self.out, "bb", state[guid]["file"]), "rb") as f:
             return f.read()
 

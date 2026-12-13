@@ -55,7 +55,7 @@ import tempfile
 import traceback
 import urllib.parse
 from collections.abc import Mapping, Sequence
-from typing import Any
+from typing import Literal, NotRequired, TypedDict, cast
 from xml.etree import ElementTree
 from xml.parsers import expat
 
@@ -85,13 +85,57 @@ DECODE_TIMEOUT_S = 15 * 60  # a 6-hour MP3 decodes in a couple of minutes
 # feed fetch fails never tries, so the network being down doesn't use it up.
 GIVE_UP_AFTER = datetime.timedelta(days=7)
 
-# One state.json entry, by guid: status is served, rejected, failing, skipped,
-# excluded or pruned. A served entry also has file, length, duration, cuts,
-# error, and item: its upstream XML, to serve once upstream stops listing it. A
-# rejected one has error; a failing one, since (when it first failed) and error.
-# JSON in and out, so it stays a dict.
-Entry = dict[str, Any]
+# state.json: an entry for each episode, by guid, told apart by status.
+
+
+class EpisodeRecord(TypedDict):
+    """feed.Episode, as JSON."""
+
+    guid: str
+    title: str
+    published: str
+    url: str
+
+
+class ServedEntry(TypedDict):
+    status: Literal["served"]
+    episode: EpisodeRecord
+    file: str  # under --out/SHOW
+    length: int  # bytes
+    duration: float | None  # seconds, if decoding got that far
+    cuts: Sequence[Sequence[float]]  # (start, end) of each, in the original
+    error: str | None  # why it's uncut
+    item: NotRequired[str]  # its upstream XML, to serve once upstream drops it
+
+
+class RejectedEntry(TypedDict):
+    status: Literal["rejected"]
+    episode: EpisodeRecord
+    error: str
+
+
+class FailingEntry(TypedDict):
+    status: Literal["failing"]
+    episode: EpisodeRecord
+    since: str  # when its download first failed, ISO 8601
+    error: str  # the latest failure
+
+
+Mark = Literal["skipped", "excluded", "pruned"]
+
+
+class MarkedEntry(TypedDict):
+    status: Mark
+    episode: EpisodeRecord
+
+
+Outcome = ServedEntry | RejectedEntry | FailingEntry  # of trying to serve one
+Entry = Outcome | MarkedEntry
 State = dict[str, Entry]
+
+
+def record(ep: Episode) -> EpisodeRecord:
+    return {"guid": ep.guid, "title": ep.title, "published": ep.published, "url": ep.url}
 
 
 def log(event: str, **fields: object) -> None:
@@ -127,12 +171,12 @@ def served_name(ep: Episode) -> str:
     return f"{stem}-{hashlib.sha256(ep.guid.encode()).hexdigest()[:8]}{ext}"
 
 
-def select(show: Show, state: Mapping[str, Entry], eps: Sequence[Episode]) -> tuple[list[Episode], dict[str, str]]:
+def select(show: Show, state: Mapping[str, Entry], eps: Sequence[Episode]) -> tuple[list[Episode], dict[str, Mark]]:
     """The episodes to cut this run, newest first, and {guid: status} for those
     to record without cutting. eps are the feed's, newest first."""
     unseen = [e for e in eps if e.guid not in state]
     kept = without_excluded(show, unseen)
-    marks = {e.guid: "excluded" for e in unseen if e not in kept}
+    marks: dict[str, Mark] = {e.guid: "excluded" for e in unseen if e not in kept}
     if not state:
         marks.update({e.guid: "skipped" for e in kept[show.start :]})
         kept = kept[: show.start]
@@ -140,18 +184,20 @@ def select(show: Show, state: Mapping[str, Entry], eps: Sequence[Episode]) -> tu
     return [e for e in eps if e.guid in todo], marks
 
 
-def download_failed(prev: Entry | None, ep: Episode, error: str, now: datetime.datetime) -> Entry:
+def download_failed(
+    prev: Entry | None, ep: Episode, error: str, now: datetime.datetime
+) -> FailingEntry | RejectedEntry:
     """The entry for ep after its download failed with error: failing, or
     rejected once it has been failing for GIVE_UP_AFTER. prev is its entry
     before this run, if it had one."""
-    since = prev["since"] if prev and prev["status"] == "failing" else now.isoformat()
+    since = prev["since"] if prev is not None and prev["status"] == "failing" else now.isoformat()
     if now - datetime.datetime.fromisoformat(since) >= GIVE_UP_AFTER:
         return {
             "status": "rejected",
-            "episode": dataclasses.asdict(ep),
+            "episode": record(ep),
             "error": f"failing since {since}, giving up: {error}",
         }
-    return {"status": "failing", "episode": dataclasses.asdict(ep), "since": since, "error": error}
+    return {"status": "failing", "episode": record(ep), "since": since, "error": error}
 
 
 def to_prune(show: Show, state: Mapping[str, Entry]) -> list[str]:
@@ -171,7 +217,7 @@ def served(state: Mapping[str, Entry], base_url: str, show_name: str) -> dict[st
             url=f"{base}/{urllib.parse.quote(show_name)}/{urllib.parse.quote(e['file'])}",
             length=e["length"],
             duration=e["duration"],
-            item=e["item"].encode() if e.get("item") else None,
+            item=e["item"].encode() if "item" in e else None,
         )
         for g, e in state.items()
         if e["status"] == "served"
@@ -212,14 +258,15 @@ def write_atomically(path: str, data: bytes) -> None:
 
 
 def load_state(path: str) -> State:
+    """state.json, as save_state wrote it: JSON comes in untyped, so it's taken
+    on trust, as a file only fetch writes."""
     if not os.path.exists(path):
         return {}
     with open(path, encoding="utf-8") as f:
         saved = json.load(f)
     if saved.get("format") != STATE_FORMAT:
         raise ValueError(f"{path}: state format {saved.get('format')!r}, expected {STATE_FORMAT}")
-    episodes: State = saved["episodes"]
-    return episodes
+    return cast(State, saved["episodes"])
 
 
 def save_state(path: str, state: State) -> None:
@@ -230,7 +277,7 @@ def save_state(path: str, state: State) -> None:
 # ---------------------------------------------------------------- steps
 
 
-def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entry:
+def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> ServedEntry | RejectedEntry:
     """Download ep and serve it, cut if it can be.
 
     Raises DownloadError if the download fails, and OSError if this machine
@@ -250,12 +297,12 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
     try:
         download(ep.url, src)
     except UnfetchableError as err:
-        return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
+        return {"status": "rejected", "episode": record(ep), "error": str(err)}
     try:
         try:
             check_audio(src)
         except NotAudioError as err:
-            return {"status": "rejected", "episode": dataclasses.asdict(ep), "error": str(err)}
+            return {"status": "rejected", "episode": record(ep), "error": str(err)}
         cuts, duration, error = cut_or_copy(src, part, needles, show)
         os.replace(part, dest)
     finally:
@@ -264,7 +311,7 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Entr
                 os.remove(path)
     return {
         "status": "served",
-        "episode": dataclasses.asdict(ep),
+        "episode": record(ep),
         "file": name,
         "length": os.path.getsize(dest),
         "duration": duration,
@@ -294,7 +341,7 @@ def cut_or_copy(
         return [], None, error_text(err)
 
 
-def log_outcome(show_name: str, guid: str, e: Entry) -> None:
+def log_outcome(show_name: str, guid: str, e: Outcome) -> None:
     """Log what cut_episode or download_failed did with an episode."""
     if e["status"] == "rejected":
         log("rejected", show=show_name, guid=guid, error=e["error"])
@@ -319,7 +366,7 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
     todo, marks = select(show, state, eps)
     by_guid = {e.guid: e for e in eps}
     for guid, status in marks.items():
-        state[guid] = {"status": status, "episode": dataclasses.asdict(by_guid[guid])}
+        state[guid] = {"status": status, "episode": record(by_guid[guid])}
     if marks:
         log("recorded", show=show.name, **{s: sum(v == s for v in marks.values()) for s in set(marks.values())})
     save_state(paths.state, state)
@@ -331,24 +378,29 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
             log("cues_failed", show=show.name, error=str(err))
             return
         for ep in todo:
+            outcome: Outcome
             try:
-                state[ep.guid] = cut_episode(ep, show, needles, paths)
+                outcome = cut_episode(ep, show, needles, paths)
             except DownloadError as err:
                 now = datetime.datetime.now(datetime.UTC)
-                state[ep.guid] = download_failed(state.get(ep.guid), ep, str(err), now)
+                outcome = download_failed(state.get(ep.guid), ep, str(err), now)
+            state[ep.guid] = outcome
             save_state(paths.state, state)
-            log_outcome(show.name, ep.guid, state[ep.guid])
+            log_outcome(show.name, ep.guid, outcome)
 
     # Keep each served item as upstream lists it now, for when it stops.
     for guid, item in items_by_guid(upstream).items():
-        if state.get(guid, {}).get("status") == "served":
-            state[guid]["item"] = item.decode()
+        if (e := state.get(guid)) is not None and e["status"] == "served":
+            e["item"] = item.decode()
 
     for guid in to_prune(show, state):
-        file = os.path.join(paths.served, state[guid]["file"])
+        e = state[guid]
+        if e["status"] != "served":
+            continue  # to_prune gives only served guids: this is for the type checker
+        file = os.path.join(paths.served, e["file"])
         if os.path.exists(file):
             os.remove(file)
-        state[guid] = {"status": "pruned", "episode": state[guid]["episode"]}
+        state[guid] = {"status": "pruned", "episode": e["episode"]}
         log("pruned", show=show.name, guid=guid)
     save_state(paths.state, state)
 
