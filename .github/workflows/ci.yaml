@@ -29,6 +29,8 @@ jobs:
       - run: uv sync --locked --python ${{ matrix.python }}
       - name: Lint
         run: uv run ruff check .
+      - name: Format
+        run: uv run ruff format --check .
       - name: Type check
         run: npx pyright
       - name: Tests
@@ -47,6 +49,8 @@ jobs:
         run: npx tsc -p .
       - name: Lint
         run: npx eslint .
+      - name: Format
+        run: npx prettier --check "**/*.{js,mjs}"
       # Run on its own, not only via test_plot_js.py, which skips quietly
       # where Node is missing: here a missing Node should fail the build.
       - name: Tests
