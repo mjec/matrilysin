@@ -14,6 +14,8 @@ the feed, then for each episode it hasn't seen before:
   - if this machine can't probe, decode or write (ffmpeg missing, a full
     disk), leaves it for the next run.
 
+The sizes and times are the defaults; config.toml's [fetch] can change them.
+
 A show that fails is logged and skipped, and the pass exits 1 once the other
 shows have run.
 
@@ -60,7 +62,7 @@ from xml.parsers import expat
 
 from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
-from matrilysin.config import Show, find_config, load_config, without_excluded
+from matrilysin.config import Limits, Show, find_config, load_config, without_excluded
 from matrilysin.feed import (
     Episode,
     Served,
@@ -76,10 +78,7 @@ from matrilysin.plan import keep_segments
 STATE_FORMAT = 1
 MAX_LOG_LINE = 1024  # bytes, with the newline: AGENTS.md's limit
 
-# Six hours is a generous episode. Decoded, that's 8 kHz int16, ~58 MB an hour.
-MAX_EPISODE_S = 6 * 3600
-DECODE_TIMEOUT_S = 15 * 60  # a 6-hour MP3 decodes in a couple of minutes
-# A download that trickles to the deadline holds the pass up 30 minutes a run.
+# A download that trickles to the deadline holds the pass up that long a run.
 # A week, not a count of runs, so it doesn't depend on the timer; a run whose
 # feed fetch fails never tries, so the network being down doesn't use it up.
 GIVE_UP_AFTER = datetime.timedelta(days=7)
@@ -269,7 +268,7 @@ def save_state(path: str, state: State) -> None:
 # ---------------------------------------------------------------- steps
 
 
-def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> ServedEntry | RejectedEntry:
+def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths, limits: Limits) -> ServedEntry | RejectedEntry:
     """Download ep and serve it, cut if it can be.
 
     Raises DownloadError if the download fails, and OSError if this machine
@@ -287,7 +286,7 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Serv
     stem, ext = os.path.splitext(dest)
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
     try:
-        download(ep.url, src)
+        download(ep.url, src, max_bytes=limits.max_episode_bytes, deadline_s=limits.download_deadline_s)
     except UnfetchableError as err:
         return {"status": "rejected", "episode": record(ep), "error": str(err)}
     try:
@@ -295,7 +294,7 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Serv
             check_audio(src)
         except NotAudioError as err:
             return {"status": "rejected", "episode": record(ep), "error": str(err)}
-        cuts, duration, error = cut_or_copy(src, part, needles, show)
+        cuts, duration, error = cut_or_copy(src, part, needles, show, limits)
         os.replace(part, dest)
     finally:
         for path in (src, part):
@@ -313,12 +312,14 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Serv
 
 
 def cut_or_copy(
-    src: str, part: str, needles: Needles, show: Show
+    src: str, part: str, needles: Needles, show: Show, limits: Limits
 ) -> tuple[list[tuple[float, float]], float | None, str | None]:
     """Write src's cut to part, or src itself if there are no cuts or decoding
     or cutting fails. Returns (cuts made, duration if known, why it's uncut)."""
     try:
-        samples = decode(src, max_seconds=MAX_EPISODE_S, timeout=DECODE_TIMEOUT_S, formats=EPISODE_FORMATS)
+        samples = decode(
+            src, max_seconds=limits.max_episode_s, timeout=limits.decode_timeout_s, formats=EPISODE_FORMATS
+        )
         found = find_breaks(samples, needles, show)
         if not found.cuts:
             shutil.copyfile(src, part)
@@ -343,7 +344,7 @@ def log_outcome(show_name: str, guid: str, e: Outcome) -> None:
         log("served", show=show_name, guid=guid, cuts=len(e["cuts"]), uncut_because=e["error"])
 
 
-def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
+def run_show(show: Show, workdir: str, out: str, base_url: str, limits: Limits) -> None:
     paths = Paths(workdir, out, show.name)
     os.makedirs(paths.downloads, exist_ok=True)
     os.makedirs(paths.served, exist_ok=True)
@@ -372,7 +373,7 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
         for ep in todo:
             outcome: Outcome
             try:
-                outcome = cut_episode(ep, show, needles, paths)
+                outcome = cut_episode(ep, show, needles, paths, limits)
             except DownloadError as err:
                 now = datetime.datetime.now(datetime.UTC)
                 outcome = download_failed(state.get(ep.guid), ep, str(err), now)
@@ -493,9 +494,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.self_test:
         sys.exit(0 if self_test(workdir, os.path.abspath(args.out)) else 1)
     try:
-        shows = load_config(find_config(workdir)).shows
+        cfg = load_config(find_config(workdir))
     except (OSError, ValueError) as err:
         sys.exit(str(err))
+    shows = cfg.shows
     unknown = set(args.show or []) - set(shows)
     if unknown:
         sys.exit(f"Not in config.toml: {', '.join(sorted(unknown))}")
@@ -503,7 +505,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     for show in shows.values():
         if not args.show or show.name in args.show:
             try:
-                run_show(show, workdir, os.path.abspath(args.out), args.base_url)
+                run_show(show, workdir, os.path.abspath(args.out), args.base_url, cfg.limits)
             except Exception as err:  # one show's failure must not stop the others
                 log("show_failed", show=show.name, error=error_text(err))
                 traceback.print_exc()  # to stderr: where, which the log line has no room for

@@ -191,6 +191,7 @@ class RunShowTest(unittest.TestCase):
         self.feed_xml = upstream(ep(3), ep(2), ep(1))
         self.downloads: list[str] = []
         self.unreachable = {"https://cdn.example/0.mp3"}
+        self.limits = config.Limits()
         patches = {
             "fetch_feed": mock.Mock(side_effect=self.fake_fetch_feed),
             "download": mock.Mock(side_effect=self.fake_download),
@@ -209,7 +210,7 @@ class RunShowTest(unittest.TestCase):
     def fake_fetch_feed(self, _url: str) -> bytes:
         return self.feed_xml
 
-    def fake_download(self, url: str, dest: str) -> None:
+    def fake_download(self, url: str, dest: str, **_limits: float) -> None:
         if url in self.unreachable:
             raise net.DownloadError("connection reset")
         self.downloads.append(url)
@@ -238,7 +239,7 @@ class RunShowTest(unittest.TestCase):
             g.write(b"cut " + repr(keep).encode() + b" of " + f.read())
 
     def run_show(self, s: config.Show | None = None) -> SavedState:
-        fetch.run_show(s or show(start=3), self.workdir, self.out, "https://ours.example/")
+        fetch.run_show(s or show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
             return json.load(f)["episodes"]
 
@@ -361,8 +362,16 @@ class RunShowTest(unittest.TestCase):
                 self.assertEqual((state["g3"]["duration"], state["g3"]["error"]), (None, text))
 
     def test_decodes_up_to_the_cap(self) -> None:
+        self.limits = config.Limits(max_episode_s=3600)
         self.run_show()
-        self.assertEqual(fetch.decode.call_args.kwargs["max_seconds"], fetch.MAX_EPISODE_S)  # type: ignore[attr-defined]
+        decoded = fetch.decode.call_args.kwargs  # type: ignore[attr-defined]
+        self.assertEqual((decoded["max_seconds"], decoded["timeout"]), (3600, 150))
+
+    def test_downloads_within_the_size_and_deadline(self) -> None:
+        self.limits = config.Limits(max_episode_bytes=5, download_deadline_s=60)
+        self.run_show()
+        downloaded = fetch.download.call_args.kwargs  # type: ignore[attr-defined]
+        self.assertEqual((downloaded["max_bytes"], downloaded["deadline_s"]), (5, 60))
 
     def test_ffmpeg_reads_episodes_as_episode_formats_only(self) -> None:
         self.run_show()
@@ -385,15 +394,15 @@ class RunShowTest(unittest.TestCase):
         # ffmpeg missing, a full disk, the OOM killer: the machine's problem.
         fetch.check_audio.side_effect = ChildProcessError("ffprobe killed by signal 9")  # type: ignore[attr-defined]
         with self.assertRaises(ChildProcessError):
-            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         fetch.check_audio.side_effect = self.fake_check_audio  # type: ignore[attr-defined]
         fetch.decode.side_effect = FileNotFoundError("ffmpeg")  # type: ignore[attr-defined]
         with self.assertRaises(FileNotFoundError):
-            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         fetch.find_breaks.side_effect = OSError("no space left")  # type: ignore[attr-defined]
         fetch.decode.side_effect = self.fake_decode  # type: ignore[attr-defined]
         with self.assertRaises(OSError):
-            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+            fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         with open(os.path.join(self.workdir, "fetch", "bb", "state.json")) as f:
             self.assertEqual(json.load(f)["episodes"], {})
         self.assertEqual(os.listdir(os.path.join(self.out, "bb")), [])
@@ -403,7 +412,7 @@ class RunShowTest(unittest.TestCase):
         self.run_show()
         before = self.served_feed()
         fetch.fetch_feed.side_effect = OSError("no route to host")  # type: ignore[attr-defined]
-        fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/")
+        fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         self.assertEqual(self.served_feed(), before)
 
 
@@ -434,6 +443,15 @@ class MainTest(unittest.TestCase):
         self.assertEqual([c.args[0].name for c in ran.call_args_list], ["a", "b"])
         logged.assert_called_once_with("show_failed", show="a", error="ValueError: boom")
         self.assertEqual(exit_.exception.code, 1)
+
+    def test_each_show_runs_within_the_configs_fetch_limits(self) -> None:
+        workdir = tempfile.mkdtemp()
+        with open(os.path.join(workdir, "config.toml"), "w") as f:
+            f.write('[fetch]\nmax_episode_hours = 1\n[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        ran = mock.Mock()
+        with mock.patch.object(fetch, "run_show", ran):
+            fetch.main(["--workdir", workdir, "--out", "o", "--base-url", "https://ours.example/"])
+        self.assertEqual(ran.call_args.args[4], config.Limits(max_episode_s=3600))
 
 
 class SelfTestTest(unittest.TestCase):

@@ -96,9 +96,14 @@ class DownloadTest(unittest.TestCase):
             net.download("http://cdn.example:abc/ep.mp3", self.dest)
         self.assertEqual(os.listdir(self.dir), [])
 
-    def download(self, response: FakeResponse) -> None:
+    def download(
+        self,
+        response: FakeResponse,
+        max_bytes: int = net.MAX_EPISODE_BYTES,
+        deadline_s: float = net.DOWNLOAD_DEADLINE_S,
+    ) -> None:
         with mock.patch.object(net.OPENER, "open", return_value=response):
-            net.download("https://cdn.example/ep.mp3", self.dest)
+            net.download("https://cdn.example/ep.mp3", self.dest, max_bytes=max_bytes, deadline_s=deadline_s)
 
     def test_only_http_and_https(self) -> None:
         # parse_feed drops other enclosures; this is the same rule, at the door.
@@ -132,16 +137,16 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir), [])
 
     def test_a_body_past_the_cap_is_refused(self) -> None:
-        with mock.patch.object(net, "MAX_EPISODE_BYTES", 5), self.assertRaises(net.TooLargeError):
-            self.download(FakeResponse([b"abc", b"def", b"ghi"]))
+        with self.assertRaises(net.TooLargeError):
+            self.download(FakeResponse([b"abc", b"def", b"ghi"]), max_bytes=5)
         self.assertEqual(os.listdir(self.dir), [])
 
     def test_a_download_past_its_deadline_fails_for_next_run(self) -> None:
         # A server sending a byte now and then never trips the socket timeout.
-        clock = itertools.count(0, net.DOWNLOAD_DEADLINE_S / 2)
+        clock = itertools.count(0, 50)
         with (
             mock.patch.object(net.time, "monotonic", lambda: next(clock)),
             self.assertRaisesRegex(net.DownloadError, "deadline"),
         ):
-            self.download(FakeResponse([b"a"] * 10))
+            self.download(FakeResponse([b"a"] * 10), deadline_s=100)
         self.assertEqual(os.listdir(self.dir), [])

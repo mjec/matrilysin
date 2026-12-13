@@ -2,9 +2,9 @@
 
 Whoever controls a feed controls the URLs in it, so a download is held to the
 rules fetch needs to run unattended: http or https only, at the start and
-after every redirect (urllib follows a redirect to ftp:// too), at most
-MAX_EPISODE_BYTES, all of it, and within DOWNLOAD_DEADLINE_S. trial uses it
-as well, so there's one way in.
+after every redirect (urllib follows a redirect to ftp:// too), within a
+size cap and a deadline, and all of it. trial uses it as well, so there's one
+way in.
 """
 
 import contextlib
@@ -23,8 +23,8 @@ FEED_TIMEOUT_S = 60
 # Per socket operation, so a server trickling bytes never trips it: hence the
 # deadline.
 SOCKET_TIMEOUT_S = 300
-# Six hours at 320 kbit/s is ~860 MB.
-MAX_EPISODE_BYTES = 1024**3
+# The defaults; fetch takes its own from config.toml's [fetch].
+MAX_EPISODE_BYTES = 1024**3  # 6 hours at 320 kbit/s is ~860 MB
 DOWNLOAD_DEADLINE_S = 30 * 60
 DOWNLOAD_CHUNK = 1024 * 1024
 
@@ -53,7 +53,7 @@ OPENER = urllib.request.build_opener(Redirects)
 
 
 def fetch_feed(url: str) -> bytes:
-    """The feed at url: shows.toml's, so any scheme urllib takes. One byte over
+    """The feed at url: config.toml's, so any scheme urllib takes. One byte over
     MAX_FEED_BYTES, at most, which is enough for parse_feed to refuse it."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with OPENER.open(req, timeout=FEED_TIMEOUT_S) as r:
@@ -69,17 +69,19 @@ class UnfetchableError(DownloadError):
 
 
 class TooLargeError(UnfetchableError):
-    """A download past MAX_EPISODE_BYTES: no episode is that large."""
+    """A download past the size cap: no episode is that large."""
 
 
-def download(url: str, dest: str) -> None:
+def download(
+    url: str, dest: str, *, max_bytes: int = MAX_EPISODE_BYTES, deadline_s: float = DOWNLOAD_DEADLINE_S
+) -> None:
     """Download url to dest, or raise DownloadError and leave nothing.
 
     A URL that isn't http or https, or that urllib can't use
     (http.client.InvalidURL, or ValueError), raises UnfetchableError, as does a
-    download past MAX_EPISODE_BYTES (TooLargeError). Anything else is
-    DownloadError, to try again: not only OSError, but a cut-off response
-    (http.client.IncompleteRead), or DOWNLOAD_DEADLINE_S passing.
+    download past max_bytes (TooLargeError). Anything else is DownloadError, to
+    try again: not only OSError, but a cut-off response
+    (http.client.IncompleteRead), or deadline_s passing.
     """
     scheme = urllib.parse.urlparse(url).scheme
     if scheme not in ENCLOSURE_SCHEMES:
@@ -88,7 +90,7 @@ def download(url: str, dest: str) -> None:
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
         with OPENER.open(req, timeout=SOCKET_TIMEOUT_S) as r, open(part, "wb") as f:
-            copy_capped(r, f)
+            copy_capped(r, f, max_bytes, deadline_s)
     except (OSError, http.client.HTTPException, ValueError, DownloadError) as err:
         with contextlib.suppress(FileNotFoundError):
             os.remove(part)
@@ -101,22 +103,22 @@ def download(url: str, dest: str) -> None:
     os.replace(part, dest)
 
 
-def copy_capped(r: Any, f: BinaryIO) -> None:
-    """Copy response r to f, within MAX_EPISODE_BYTES and DOWNLOAD_DEADLINE_S,
+def copy_capped(r: Any, f: BinaryIO, max_bytes: int, deadline_s: float) -> None:
+    """Copy response r to f, within max_bytes and deadline_s,
     and all of it: a truncated MP3 still decodes, so it would be served short.
     read1, not read: read(n) waits for all n bytes, so a trickle would hold it
     far past the deadline."""
     declared: int | None = r.length  # what's left to read, so take it first
-    if declared is not None and declared > MAX_EPISODE_BYTES:
-        raise TooLargeError(f"{declared} bytes declared, over the {MAX_EPISODE_BYTES} allowed")
-    deadline = time.monotonic() + DOWNLOAD_DEADLINE_S
+    if declared is not None and declared > max_bytes:
+        raise TooLargeError(f"{declared} bytes declared, over the {max_bytes} allowed")
+    deadline = time.monotonic() + deadline_s
     size = 0
     while chunk := r.read1(DOWNLOAD_CHUNK):
         size += len(chunk)
-        if size > MAX_EPISODE_BYTES:
-            raise TooLargeError(f"over the {MAX_EPISODE_BYTES} bytes allowed")
+        if size > max_bytes:
+            raise TooLargeError(f"over the {max_bytes} bytes allowed")
         f.write(chunk)
         if time.monotonic() > deadline:
-            raise DownloadError(f"past the {DOWNLOAD_DEADLINE_S} s deadline, {size} bytes in")
+            raise DownloadError(f"past the {deadline_s:g} s deadline, {size} bytes in")
     if declared is not None and size < declared:
         raise DownloadError(f"cut off at {size} of {declared} bytes")

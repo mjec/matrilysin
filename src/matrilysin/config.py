@@ -1,6 +1,6 @@
 """config.toml: the shows, each naming its feed, its cue clips and the settings
-for matching them and planning cuts, and [defaults] for the settings they
-share. See CONFIG_TOML_EXAMPLE."""
+for matching them and planning cuts; [defaults] for the settings they share;
+and [fetch] for the fetcher's limits. See CONFIG_TOML_EXAMPLE."""
 
 import dataclasses
 import os
@@ -9,6 +9,7 @@ import tomllib
 from collections.abc import Iterable
 from typing import Any, cast
 
+from matrilysin import net
 from matrilysin.feed import Episode
 from matrilysin.match import DEFAULT_THRESH
 from matrilysin.plan import MERGE_GAP
@@ -35,7 +36,13 @@ SHARED_KEYS = {
     *LIMIT_FOR.values(),
 }
 SHOW_KEYS = {"feed", *CUE_KINDS, *SHARED_KEYS}
-TABLES = ("defaults", "shows")
+TABLES = ("defaults", "fetch", "shows")
+# [fetch]'s keys, in the units people think in, and what each is in Limits.
+FETCH_KEYS = {
+    "max_episode_hours": ("max_episode_s", 3600),
+    "max_episode_mb": ("max_episode_bytes", 1024**2),
+    "download_minutes": ("download_deadline_s", 60),
+}
 
 CONFIG_TOML_EXAMPLE = """\
 # Settings every show shares unless it sets its own: any show setting but its
@@ -50,6 +57,14 @@ CONFIG_TOML_EXAMPLE = """\
 # keep = 10                 # fetch: serve the newest 10 (default: all)
 # start = 3                 # fetch: how many to cut on the first run (default: keep, or 3)
 # exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
+
+# The fetcher's limits. An episode past either size is rejected, unless it's
+# only too long to cut, when it's served uncut. A download past its time is
+# tried again next run.
+[fetch]
+# max_episode_hours = 6
+# max_episode_mb = 1024
+# download_minutes = 30
 
 # One table per show, [shows.NAME]. Paths are relative to this file. Each cue
 # is optional, but begin and end go together, and each cue needs its limit
@@ -90,8 +105,23 @@ class Show:
 
 
 @dataclasses.dataclass(frozen=True)
+class Limits:
+    """What fetch allows an episode: [fetch], in seconds and bytes."""
+
+    max_episode_s: float = 6 * 3600  # 8 kHz int16 decodes to ~58 MB an hour
+    max_episode_bytes: int = net.MAX_EPISODE_BYTES
+    download_deadline_s: float = net.DOWNLOAD_DEADLINE_S
+
+    @property
+    def decode_timeout_s(self) -> float:
+        """A 6-hour MP3 decodes in a couple of minutes; this allows 15."""
+        return self.max_episode_s / 24
+
+
+@dataclasses.dataclass(frozen=True)
 class Config:
     shows: dict[str, Show]
+    limits: Limits = Limits()
 
 
 def find_config(workdir: str) -> str:
@@ -121,7 +151,24 @@ def load_config(path: str) -> Config:
     settings(defaults, f"{path}: [defaults]")  # a bad default is its own error, show or no show
     shows = table(raw.get("shows", {}), f"{path}: [shows]", None)
     base = os.path.dirname(os.path.abspath(path))
-    return Config(shows={name: show(name, t, defaults, base, path) for name, t in shows.items()})
+    return Config(
+        shows={name: show(name, t, defaults, base, path) for name, t in shows.items()},
+        limits=limits(table(raw.get("fetch", {}), f"{path}: [fetch]", set(FETCH_KEYS)), f"{path}: [fetch]"),
+    )
+
+
+def limits(t: dict[str, Any], where: str) -> Limits:
+    """[fetch] as Limits: each key converted from its unit, the rest defaults."""
+    fields: dict[str, Any] = {}
+    for key, value in t.items():
+        # bool is an int subclass, and TOML's true would otherwise pass as 1.
+        if isinstance(value, bool) or not isinstance(value, int | float) or value <= 0:
+            raise ValueError(f"{where}: {key} {value!r} must be a number above 0")
+        field, unit = FETCH_KEYS[key]
+        fields[field] = value * unit
+    if "max_episode_bytes" in fields:
+        fields["max_episode_bytes"] = int(fields["max_episode_bytes"])
+    return Limits(**fields)
 
 
 def table(value: object, where: str, allowed: set[str] | None) -> dict[str, Any]:

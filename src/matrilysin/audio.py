@@ -82,7 +82,7 @@ def check_audio(path: str) -> None:
 
 
 def decode(
-    path: str, max_seconds: int | None = None, timeout: float | None = None, formats: Collection[str] | None = None
+    path: str, max_seconds: float | None = None, timeout: float | None = None, formats: Collection[str] | None = None
 ) -> npt.NDArray[np.int16]:
     """Mono 8 kHz int16 samples, as raw PCM: no container header to mistake for
     audio. Kept as int16, a quarter of float64's size; similarity() converts a

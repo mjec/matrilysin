@@ -211,6 +211,47 @@ class LoadConfigTest(unittest.TestCase):
         self.assertEqual(list(config.load_config(p).shows), ["money-stuff"])
 
 
+class FetchLimitsTest(unittest.TestCase):
+    def load(self, text: str) -> config.Config:
+        p = os.path.join(tempfile.mkdtemp(), "config.toml")
+        with open(p, "w") as f:
+            f.write(text)
+        return config.load_config(p)
+
+    def test_without_fetch_the_limits_are_the_defaults(self) -> None:
+        limits = self.load("").limits
+        self.assertEqual(limits, config.Limits())
+        self.assertEqual(
+            (limits.max_episode_s, limits.max_episode_bytes, limits.download_deadline_s), (6 * 3600, 1024**3, 30 * 60)
+        )
+
+    def test_fetch_sets_them_in_hours_mb_and_minutes(self) -> None:
+        limits = self.load("[fetch]\nmax_episode_hours = 8\nmax_episode_mb = 2048\ndownload_minutes = 45\n").limits
+        self.assertEqual(
+            (limits.max_episode_s, limits.max_episode_bytes, limits.download_deadline_s),
+            (8 * 3600, 2048 * 1024**2, 2700),
+        )
+
+    def test_the_decode_timeout_follows_the_episode_cap(self) -> None:
+        # Raise the cap, and longer episodes need longer to decode.
+        self.assertEqual(config.Limits().decode_timeout_s, 15 * 60)
+        self.assertEqual(self.load("[fetch]\nmax_episode_hours = 12\n").limits.decode_timeout_s, 30 * 60)
+
+    def test_limits_must_be_positive_numbers(self) -> None:
+        for line in (
+            "max_episode_hours = 0",
+            "max_episode_mb = -1",
+            'download_minutes = "30"',
+            "max_episode_hours = true",
+        ):
+            with self.subTest(line), self.assertRaisesRegex(ValueError, r"\[fetch\]: .* must be a number above 0"):
+                self.load(f"[fetch]\n{line}\n")
+
+    def test_an_unknown_fetch_key_is_an_error(self) -> None:
+        with self.assertRaisesRegex(ValueError, r"\[fetch\].*'max_episode_s'"):
+            self.load("[fetch]\nmax_episode_s = 100\n")
+
+
 class FindConfigTest(unittest.TestCase):
     def test_config_toml_in_the_workdir(self) -> None:
         d = tempfile.mkdtemp()
