@@ -28,6 +28,14 @@ uv run python -m unittest discover -s tests -v
 node --test tests/cue_plot.test.js
 ```
 
+Type checking (pyright for Python, tsc over cue_plot.js's JSDoc types) and
+linting (ruff, eslint) need Node's dev dependencies:
+
+```sh
+npm ci
+npm run check   # typecheck, lint, test
+```
+
 ## Open questions
 
 - **Language.** Python was the right choice for working out the matcher, and

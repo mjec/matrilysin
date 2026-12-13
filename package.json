@@ -1,0 +1,20 @@
+{
+  "name": "matrilysin",
+  "private": true,
+  "license": "GPL-3.0-or-later",
+  "type": "commonjs",
+  "scripts": {
+    "check": "npm run typecheck && npm run lint && npm test",
+    "typecheck": "tsc -p . && pyright",
+    "lint": "eslint . && uv run ruff check .",
+    "test": "uv run python -m unittest discover -s tests && node --test tests/cue_plot.test.js"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "pyright": "^1.1.414",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.75.0"
+  }
+}

@@ -20,3 +20,6 @@ dist/
 # cue_plot output
 *-cues.html
 *-cues.svg
+
+# Node
+node_modules/

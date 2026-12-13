@@ -1,0 +1,19 @@
+{
+  // Types for plain JS: cue_plot.py inlines cue_plot.js into its page as-is, so
+  // there is no build. Types live in JSDoc; tsc only checks.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "preserve",
+    "types": []
+  },
+  "include": ["cue_plot.js"]
+}
