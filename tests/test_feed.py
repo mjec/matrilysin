@@ -83,6 +83,15 @@ class ParseFeedTest(unittest.TestCase):
             },
         )
 
+    def test_a_blank_guid_is_no_guid(self) -> None:
+        # All such items would share the guid "", and only one ever be served.
+        items = "".join(
+            f"<item><guid>{g}</guid><enclosure url='https://cdn.example/{n}.mp3'/></item>"
+            for n, g in enumerate(["  ", "", "\n", " x "])
+        )
+        eps = feed.parse_feed(f"<rss><channel>{items}</channel></rss>".encode())
+        self.assertEqual(sorted(e.guid for e in eps), [*(f"https://cdn.example/{n}.mp3" for n in range(3)), "x"])
+
     def test_rejects_a_feed_with_no_episodes(self) -> None:
         with self.assertRaisesRegex(ValueError, "no items with an enclosure"):
             feed.parse_feed(b"<rss><channel><title>x</title></channel></rss>")
@@ -343,6 +352,13 @@ class RewriteFeedTest(unittest.TestCase):
             {e.guid: e.url for e in feed.parse_feed(self.xml)},
             {k: s.url for k, s in self.SERVED.items()},
         )
+
+    def test_a_blank_guid_gets_the_upstream_url_like_a_missing_one(self) -> None:
+        xml = b"<rss><channel><item><guid> </guid><enclosure url='https://cdn.example/c.mp3'/></item></channel></rss>"
+        served = {"https://cdn.example/c.mp3": feed.Served(url="https://ours.example/c.mp3", length=1, duration=1)}
+        channel = ElementTree.fromstring(feed.rewrite_feed(xml, served)).find("channel")
+        assert channel is not None
+        self.assertEqual([g.text for g in channel.findall("item/guid")], ["https://cdn.example/c.mp3"])
 
     def test_serving_nothing_leaves_an_empty_channel(self) -> None:
         channel = ElementTree.fromstring(feed.rewrite_feed(UPSTREAM, {})).find("channel")

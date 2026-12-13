@@ -99,8 +99,8 @@ def published(item: ElementTree.Element) -> datetime.datetime | None:
 
 
 def item_guid(item: ElementTree.Element, url: str) -> str:
-    """An item's guid, or its enclosure URL if it has none."""
-    return (item.findtext("guid") or url).strip()
+    """An item's guid, or its enclosure URL if it has none, or a blank one."""
+    return (item.findtext("guid") or "").strip() or url.strip()
 
 
 class RootReached(Exception):  # noqa: N818 -- control flow, not an error
@@ -225,9 +225,12 @@ def serve_item(item: ElementTree.Element, served: Served) -> None:
     enclosures = item.findall("enclosure")
     for el in [*enclosures[1:], *(el for el in item if el.tag in DROP_FROM_ITEM)]:
         item.remove(el)
-    if item.find("guid") is None:
+    guid = item.find("guid")
+    if guid is None or not (guid.text or "").strip():
         # Its identity was its enclosure URL, about to change: keep it as a guid.
-        guid = ElementTree.SubElement(item, "guid", isPermaLink="false")
+        if guid is None:
+            guid = ElementTree.SubElement(item, "guid")
+        guid.set("isPermaLink", "false")
         guid.text = item_guid(item, enclosures[0].get("url", ""))
     enclosures[0].set("url", served.url)
     enclosures[0].set("length", str(served.length))
