@@ -21,6 +21,11 @@ upstream stops listing it, until keep prunes it.
 What it has seen is in --workdir/fetch/SHOW/state.json. Logs are one JSON
 object per line on stdout.
 
+--self-test checks, without touching the network, that this machine can run
+it: ffmpeg decodes and cuts, Python's Expat has the fixes feed parsing relies
+on, shows.toml loads and its cue clips decode, and --out is writable. It logs
+each check and exits 1 if any fails.
+
     uv run matrilysin fetch --workdir ~/shows --out /srv/feeds \\
         --base-url https://feeds.example/
 
@@ -35,13 +40,15 @@ import json
 import os
 import shutil
 import sys
+import tempfile
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping, Sequence
 from typing import Any
 from xml.etree import ElementTree
+from xml.parsers import expat
 
-from matrilysin.audio import decode, write_cut
+from matrilysin.audio import decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.feed import (
     MAX_FEED_BYTES,
@@ -52,6 +59,7 @@ from matrilysin.feed import (
     parse_feed,
     rewrite_feed,
 )
+from matrilysin.match import RATE
 from matrilysin.plan import keep_segments
 from matrilysin.shows import Show, load_shows, without_excluded
 
@@ -274,6 +282,80 @@ def run_show(show: Show, workdir: str, out: str, base_url: str) -> None:
     log("feed_written", show=show.name, episodes=sum(e["status"] == "served" for e in state.values()))
 
 
+# ---------------------------------------------------------------- self-test
+
+Check = tuple[bool, str]  # passed, and what was found
+
+
+TEST_TONE_S = 4.0
+TEST_KEEP = [(0.0, 1.0), (2.0, TEST_TONE_S)]
+TEST_SLACK_S = 0.1  # stream copy cuts on packet boundaries
+
+
+def check_ffmpeg() -> Check:
+    """Decode and cut a generated tone, as an episode would be."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tone, cut = os.path.join(tmp, "tone.wav"), os.path.join(tmp, "cut.wav")
+        try:
+            ffmpeg("-f", "lavfi", "-i", f"sine=duration={TEST_TONE_S}", tone, context="making a test tone")
+            whole = decode(tone).size / RATE
+            write_cut(tone, cut, TEST_KEEP)
+            kept = decode(cut).size / RATE
+        except (OSError, RuntimeError) as err:
+            return False, str(err)
+    want_kept = sum(end - start for start, end in TEST_KEEP)
+    if abs(whole - TEST_TONE_S) > TEST_SLACK_S or abs(kept - want_kept) > TEST_SLACK_S:
+        return False, f"a {TEST_TONE_S:g} s tone decoded as {whole:.2f} s, and cut to {want_kept:g} s as {kept:.2f} s"
+    return True, "decoded and cut a test tone"
+
+
+def check_expat(version: tuple[int, int, int] = expat.version_info) -> Check:
+    """The Python docs: Expat before 2.7.2 may be open to entity expansion and
+    large-token attacks. check_untrusted refuses entity declarations and huge
+    feeds, but only Expat 2.6.0 fixed large tokens."""
+    found = "expat {}.{}.{}".format(*version)
+    if version < (2, 6, 0):
+        return False, f"{found}: before 2.6.0, so open to large-token attacks"
+    if version < (2, 7, 2):
+        return True, f"{found}: before 2.7.2, relying on refusing entities and huge feeds"
+    return True, found
+
+
+def check_shows(workdir: str) -> Check:
+    try:
+        shows = load_shows(os.path.join(workdir, "shows.toml"))
+        for show in shows.values():
+            try:
+                load_needles(show)
+            except RuntimeError as err:
+                return False, f"[{show.name}] cue clips: {err}"
+    except (OSError, ValueError) as err:
+        return False, f"shows.toml: {err}"
+    return True, f"{len(shows)} show(s), cue clips decode"
+
+
+def check_out(out: str) -> Check:
+    try:
+        with tempfile.NamedTemporaryFile(dir=out):
+            pass
+    except OSError as err:
+        return False, f"--out {out} is not a writable directory: {err.strerror}"
+    return True, f"--out {out} is writable"
+
+
+def self_test(workdir: str, out: str) -> bool:
+    """Run every check, log each, and say whether all passed."""
+    results = {
+        "ffmpeg": check_ffmpeg(),
+        "expat": check_expat(),
+        "shows": check_shows(workdir),
+        "out": check_out(out),
+    }
+    for name, (ok, detail) in results.items():
+        log("self_test", check=name, ok=ok, detail=detail)
+    return all(ok for ok, _ in results.values())
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     ap = argparse.ArgumentParser(
         prog="matrilysin fetch", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -282,9 +364,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--out", required=True, help="the served directory: SHOW/feed.xml and SHOW/FILE")
     ap.add_argument("--base-url", required=True, help="the URL --out is served at")
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
+    ap.add_argument("--self-test", action="store_true", help="check this machine can run it, then exit")
     args = ap.parse_args(argv)
 
     workdir = os.path.abspath(args.workdir)
+    if args.self_test:
+        sys.exit(0 if self_test(workdir, os.path.abspath(args.out)) else 1)
     try:
         shows = load_shows(os.path.join(workdir, "shows.toml"))
     except (OSError, ValueError) as err:

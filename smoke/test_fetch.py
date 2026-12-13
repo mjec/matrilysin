@@ -1,0 +1,87 @@
+"""Smoke tests for matrilysin fetch against a real ffmpeg: its self-test, and
+one pass over a generated episode from a file:// feed. Like test_audio, these
+fail without ffmpeg, and make their audio with ffmpeg's lavfi source.
+
+Run from the repository root:
+    uv run python -m unittest discover -s smoke -t . -v
+"""
+
+import contextlib
+import io
+import json
+import os
+import pathlib
+import shutil
+import tempfile
+import unittest
+from xml.etree import ElementTree
+
+from matrilysin import audio, fetch
+from matrilysin.match import RATE
+
+ITUNES = {"itunes": "http://www.itunes.com/dtds/podcast-1.0.dtd"}
+
+
+class FetchSmokeTest(unittest.TestCase):
+    def setUp(self) -> None:
+        if shutil.which("ffmpeg") is None:
+            raise RuntimeError("ffmpeg is not on PATH; the smoke tests need it")
+        self.tmp = tempfile.mkdtemp(prefix="matrilysin-smoke-")
+        self.addCleanup(shutil.rmtree, self.tmp)
+        self.workdir = os.path.join(self.tmp, "work")
+        self.out = os.path.join(self.tmp, "out")
+        self.upstream = os.path.join(self.tmp, "upstream")
+        for d in (os.path.join(self.workdir, "cues"), self.out, self.upstream):
+            os.makedirs(d)
+        # The tail cue: 2 s of seeded pink noise, unlike the tones around it.
+        self.cue = os.path.join(self.workdir, "cues", "tail.wav")
+        noise = "anoisesrc=duration=2:color=pink:seed=7:amplitude=0.5"
+        audio.ffmpeg("-f", "lavfi", "-i", noise, "-ar", str(RATE), "-ac", "1", self.cue, context="cue")
+        with open(os.path.join(self.workdir, "shows.toml"), "w") as f:
+            f.write(f'[t]\nfeed = "{pathlib.Path(self.upstream, "feed.xml").as_uri()}"\n')
+            f.write('tail = "cues/tail.wav"\nmax_tail = 30\n')
+
+    def test_the_self_test_passes(self) -> None:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            passed = fetch.self_test(self.workdir, self.out)
+        logs = [json.loads(line) for line in out.getvalue().splitlines()]
+        self.assertTrue(passed, logs)
+        self.assertEqual([x["check"] for x in logs], ["ffmpeg", "expat", "shows", "out"])
+
+    def test_a_tail_is_cut_from_a_generated_episode(self) -> None:
+        # 60 s of show, the tail cue, then 20 s of post-roll.
+        episode = os.path.join(self.upstream, "ep1.mp3")
+        audio.ffmpeg(
+            *("-f", "lavfi", "-i", "sine=frequency=330:duration=60:sample_rate=44100"),
+            *("-i", self.cue),
+            *("-f", "lavfi", "-i", "sine=frequency=500:duration=20:sample_rate=44100"),
+            *("-filter_complex", "[1]aresample=44100[t];[0][t][2]concat=n=3:v=0:a=1"),
+            *("-c:a", "libmp3lame", "-b:a", "64k", episode),
+            context="episode",
+        )
+        with open(os.path.join(self.upstream, "feed.xml"), "w") as f:
+            f.write(
+                '<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>'
+                "<item><title>One</title><guid>e1</guid><pubDate>Mon, 07 Dec 2026 10:00:00 +0000</pubDate>"
+                f'<enclosure url="{pathlib.Path(episode).as_uri()}" length="1" type="audio/mpeg"/></item>'
+                "</channel></rss>"
+            )
+        with contextlib.redirect_stdout(io.StringIO()):
+            fetch.main(["--workdir", self.workdir, "--out", self.out, "--base-url", "https://ours.example/"])
+
+        channel = ElementTree.parse(os.path.join(self.out, "t", "feed.xml")).getroot().find("channel")
+        assert channel is not None
+        enclosure = channel.find("item/enclosure")
+        assert enclosure is not None
+        url = enclosure.get("url", "")
+        served = os.path.join(self.out, "t", url.removeprefix("https://ours.example/t/"))
+        self.assertTrue(os.path.exists(served), url)
+        self.assertEqual(enclosure.get("length"), str(os.path.getsize(served)))
+        # Cut at the cue, with the same slack as test_audio's cuts.
+        self.assertAlmostEqual(audio.decode(served).size / RATE, 60, delta=0.1)
+        self.assertEqual(channel.findtext("item/itunes:duration", namespaces=ITUNES), "00:01:00")
+
+
+if __name__ == "__main__":
+    unittest.main()

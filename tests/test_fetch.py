@@ -246,5 +246,65 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(self.served_feed(), before)
 
 
+class SelfTestTest(unittest.TestCase):
+    def test_expat_without_the_large_token_fix_fails(self) -> None:
+        ok, detail = fetch.check_expat((2, 5, 0))
+        self.assertFalse(ok)
+        self.assertIn("2.6.0", detail)
+
+    def test_expat_before_2_7_2_passes_with_a_note(self) -> None:
+        ok, detail = fetch.check_expat((2, 7, 1))
+        self.assertTrue(ok)
+        self.assertIn("2.7.2", detail)
+
+    def test_current_expat_passes(self) -> None:
+        self.assertEqual(fetch.check_expat((2, 7, 2)), (True, "expat 2.7.2"))
+
+    def test_out_must_be_a_writable_directory(self) -> None:
+        out = tempfile.mkdtemp()
+        self.assertTrue(fetch.check_out(out)[0])
+        self.assertEqual(os.listdir(out), [])
+        not_a_dir = os.path.join(out, "file")
+        with open(not_a_dir, "w") as f:
+            f.write("x")
+        self.assertFalse(fetch.check_out(not_a_dir)[0])
+
+    def test_shows_toml_must_load(self) -> None:
+        ok, detail = fetch.check_shows(tempfile.mkdtemp())
+        self.assertFalse(ok)
+        self.assertIn("shows.toml", detail)
+
+    def test_every_shows_cue_clips_must_decode(self) -> None:
+        workdir = tempfile.mkdtemp()
+        with open(os.path.join(workdir, "shows.toml"), "w") as f:
+            f.write('[bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        with mock.patch.object(fetch, "load_needles", side_effect=RuntimeError("decode: no such file")):
+            ok, detail = fetch.check_shows(workdir)
+        self.assertFalse(ok)
+        self.assertIn("bb", detail)
+        self.assertIn("no such file", detail)
+
+    def test_runs_every_check_and_fails_if_any_does(self) -> None:
+        checks = {
+            "check_ffmpeg": mock.Mock(return_value=(True, "ok")),
+            "check_expat": mock.Mock(return_value=(False, "too old")),
+            "check_shows": mock.Mock(return_value=(True, "1 show")),
+            "check_out": mock.Mock(return_value=(True, "writable")),
+        }
+        logged = mock.Mock()
+        with mock.patch.multiple(fetch, log=logged, **checks):
+            self.assertFalse(fetch.self_test("w", "o"))
+        self.assertEqual(
+            [(c.kwargs["check"], c.kwargs["ok"]) for c in logged.call_args_list],
+            [("ffmpeg", True), ("expat", False), ("shows", True), ("out", True)],
+        )
+
+    def test_main_exits_1_when_the_self_test_fails(self) -> None:
+        args = ["--self-test", "--workdir", "w", "--out", "o", "--base-url", "https://ours.example/"]
+        with mock.patch.object(fetch, "self_test", return_value=False), self.assertRaises(SystemExit) as exit_:
+            fetch.main(args)
+        self.assertEqual(exit_.exception.code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()

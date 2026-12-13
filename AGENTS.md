@@ -47,8 +47,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
 and skips them if Node is missing. Tests import the installed package
 (`uv sync` installs it editable), never through `sys.path`.
 
-`smoke/` holds tests against real external tools, so far `audio.py` against
-ffmpeg. They are kept out of `tests/` so the unit tests stay fast and need
+`smoke/` holds tests against real external tools: `audio.py` against ffmpeg,
+and `matrilysin fetch`'s self-test and one pass over a generated episode. They are kept out of `tests/` so the unit tests stay fast and need
 nothing but Python and Node. They fail, rather than skip, without ffmpeg, and
 make their audio with ffmpeg's lavfi source: never commit audio for them.
 CI runs them in their own job; `npm run check` does not.
