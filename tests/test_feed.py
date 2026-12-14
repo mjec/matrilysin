@@ -4,6 +4,7 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import dataclasses
 import datetime
 import unittest
 from typing import ClassVar
@@ -205,7 +206,7 @@ class EpisodeFilenameTest(unittest.TestCase):
             published="2026-12-08T10:00:00-05:00",
             url="https://cdn.example/path/file.M4A?x=1",
         )
-        self.assertEqual(feed.episode_filename(e), "2026-12-08-ep-12-money-stuff.m4a")
+        self.assertRegex(feed.episode_filename(e), r"^2026-12-08-ep-12-money-stuff-[0-9a-f]{8}\.m4a$")
 
     def test_defaults_to_mp3_and_truncates_long_titles(self) -> None:
         e = feed.Episode(
@@ -213,7 +214,16 @@ class EpisodeFilenameTest(unittest.TestCase):
         )
         name = feed.episode_filename(e)
         self.assertTrue(name.endswith(".mp3"))
-        self.assertLessEqual(len(name), 80)
+        self.assertLessEqual(len(name), 90)
+
+    def test_same_date_and_title_differ_by_guid(self) -> None:
+        # Or the second would overwrite the first.
+        a = feed.Episode(guid="one", title="Same", published="2026-12-08T10:00:00+00:00", url="https://c.example/x.m4a")
+        b = dataclasses.replace(a, guid="two")
+        self.assertNotEqual(feed.episode_filename(a), feed.episode_filename(b))
+        self.assertEqual(
+            feed.episode_filename(a), feed.episode_filename(dataclasses.replace(a, url="https://d.example/x.m4a"))
+        )
 
     def test_an_extension_that_is_not_audio_becomes_mp3(self) -> None:
         # ffmpeg picks its output muxer by extension, and the web server a
@@ -222,7 +232,7 @@ class EpisodeFilenameTest(unittest.TestCase):
             e = feed.Episode(
                 guid="x", title="t", published="2026-12-08T10:00:00+00:00", url=f"https://c.example/{path}"
             )
-            self.assertEqual(feed.episode_filename(e), "2026-12-08-t.mp3", path)
+            self.assertRegex(feed.episode_filename(e), r"^2026-12-08-t-[0-9a-f]{8}\.mp3$", path)
 
 
 UPSTREAM = b"""<?xml version="1.0" encoding="UTF-8"?>

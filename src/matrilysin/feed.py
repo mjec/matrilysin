@@ -22,6 +22,7 @@ rewrite_feed's rules: a podcast app must only ever reach our cut audio.
 import dataclasses
 import datetime
 import email.utils
+import hashlib
 import io
 import os
 import re
@@ -167,10 +168,14 @@ def parse_feed(xml_bytes: bytes, now: datetime.datetime | None = None) -> list[E
 
 
 def episode_filename(ep: Episode) -> str:
+    """Date and title, to read, then a hash of the guid: two episodes with the
+    same date and title mustn't overwrite each other. The extension is the
+    URL's if it's an audio one, as ffmpeg picks its muxer by it."""
     date = ep.published[:10]
     slug = re.sub(r"[^a-z0-9]+", "-", ep.title.lower()).strip("-")[:60].rstrip("-")
+    tag = hashlib.sha256(ep.guid.encode()).hexdigest()[:8]
     ext = os.path.splitext(urllib.parse.urlparse(ep.url).path)[1].lower()
-    return f"{date}-{slug}{ext if ext in AUDIO_EXTENSIONS else '.mp3'}"
+    return f"{date}-{slug}-{tag}{ext if ext in AUDIO_EXTENSIONS else '.mp3'}"
 
 
 def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:

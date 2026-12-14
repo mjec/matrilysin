@@ -45,7 +45,6 @@ import argparse
 import contextlib
 import dataclasses
 import datetime
-import hashlib
 import http.client
 import json
 import os
@@ -162,13 +161,6 @@ def error_text(err: Exception) -> str:
 
 
 # ---------------------------------------------------------------- pure logic
-
-
-def served_name(ep: Episode) -> str:
-    """trial's file name, plus a hash of the guid: two episodes with the same
-    date and title must not overwrite each other."""
-    stem, ext = os.path.splitext(episode_filename(ep))
-    return f"{stem}-{hashlib.sha256(ep.guid.encode()).hexdigest()[:8]}{ext}"
 
 
 def select(show: Show, state: Mapping[str, Entry], eps: Sequence[Episode]) -> tuple[list[Episode], dict[str, Mark]]:
@@ -289,7 +281,7 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths) -> Serv
     page, say). Past the probe it's audio, so if decoding, matching or cutting
     fails any other way, it's served uncut: a missed ad beats a missing episode.
     """
-    name = served_name(ep)
+    name = episode_filename(ep)
     src = os.path.join(paths.downloads, name)
     dest = os.path.join(paths.served, name)
     stem, ext = os.path.splitext(dest)

@@ -86,15 +86,6 @@ class LogTest(unittest.TestCase):
                     self.assertTrue(got == value or (got.endswith("\u2026") and value.startswith(got[:-1])), key)
 
 
-class ServedNameTest(unittest.TestCase):
-    def test_trials_name_plus_a_hash_of_the_guid(self) -> None:
-        a = feed.Episode(guid="one", title="Same", published="2026-12-08T10:00:00+00:00", url="https://c.example/x.m4a")
-        b = dataclasses.replace(a, guid="two")
-        self.assertRegex(fetch.served_name(a), r"^2026-12-08-same-[0-9a-f]{8}\.m4a$")
-        self.assertNotEqual(fetch.served_name(a), fetch.served_name(b))
-        self.assertEqual(fetch.served_name(a), fetch.served_name(dataclasses.replace(a, title="Same")))
-
-
 class SelectTest(unittest.TestCase):
     def test_a_first_run_cuts_the_newest_start_and_skips_the_rest(self) -> None:
         eps = [ep(5), ep(4), ep(3, "Trailer"), ep(2), ep(1)]
