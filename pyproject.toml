@@ -1,6 +1,6 @@
 [project]
 name = "matrilysin"
-version = "0.0.0"
+version = "0.1.0"
 description = "Cut podcast ad breaks bounded by recurring cue sounds"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
