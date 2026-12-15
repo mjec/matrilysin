@@ -121,6 +121,9 @@ WantedBy=timers.target
 Run `matrilysin fetch --self-test` with the same paths after installing or
 upgrading ffmpeg. Logs are JSON, one line each, in the journal.
 
+See [SECURITY.md](SECURITY.md) for what fetch defends against, and what it
+leaves to the deployment.
+
 ## Deploying from a release
 
 Each [release](https://github.com/mjec/matrilysin/releases) has the wheel,
