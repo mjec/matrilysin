@@ -147,6 +147,77 @@ class FindClipTest(unittest.TestCase):
         self.assertFalse(any("--length" in n for n in clip.notes), clip.notes)
 
 
+class SparseCueTest(unittest.TestCase):
+    """A 3 s cue that is mostly a quiet bed between two short loud hits, at 0.5
+    s and 2.5 s. Each occurrence has its own room tone under the bed, so the
+    quiet stretch agrees only loosely between them, and show audio louder than
+    the bed either side."""
+
+    HITS = ((0.5, 0.7), (2.5, 2.7))
+
+    def setUp(self) -> None:
+        self.rng = np.random.default_rng(21)
+        self.cue = noise(self.rng, 3.0, 30)
+        for a, b in self.HITS:
+            self.cue[round(a * RATE) : round(b * RATE)] = noise(self.rng, b - a, 1000)
+
+    def windows(self, cue_audio: list[np.ndarray], room: float = 20, show: float = 300) -> list[cue.Window]:
+        out: list[cue.Window] = []
+        for i, (true_at, c) in enumerate(zip((2.0, 2.3, 1.8), cue_audio, strict=True)):
+            w = noise(self.rng, LENGTH_S + 2 * SLOP_S, show)
+            k = round(true_at * RATE)
+            w[k : k + c.size] = c + noise(self.rng, c.size / RATE, room)
+            out.append(cue.Window(f"w{i}", w, 0.0, round(2.0 * RATE)))
+        return out
+
+    def where(self, clip: cue.Clip) -> tuple[float, float]:
+        """The clip's start and end in the cue, in seconds."""
+        start = int(np.argmax(match.similarity(self.cue, clip.samples)))
+        return start / RATE, (start + clip.samples.size) / RATE
+
+    def test_the_clip_runs_from_the_first_hit_to_the_last(self) -> None:
+        clip = cue.find_clip(self.windows([self.cue] * 3), 3.0)
+        start, end = self.where(clip)
+        # Within the hits, up to a frame and a step in from their outer edges.
+        self.assertGreaterEqual(start, self.HITS[0][0])
+        self.assertLessEqual(start, self.HITS[0][0] + cue.FRAME_S + cue.STEP_S + 0.01)
+        self.assertLessEqual(end, self.HITS[1][1])
+        self.assertGreaterEqual(end, self.HITS[1][1] - cue.FRAME_S - cue.STEP_S - 0.01)
+        self.assertGreater(clip.score, match.DEFAULT_THRESH)
+
+    def test_hits_at_the_cue_edges_next_to_quiet_show_audio_are_still_the_edges(self) -> None:
+        # Show audio as quiet as the bed either side must not be taken for more
+        # of it.
+        a, b = round(self.HITS[0][0] * RATE), round(self.HITS[1][1] * RATE)
+        self.cue = self.cue[a:b]
+        clip = cue.find_clip(self.windows([self.cue] * 3, show=30), 2.2)
+        start, end = self.where(clip)
+        self.assertGreaterEqual(start, 0)
+        self.assertLessEqual(end, self.cue.size / RATE)
+        self.assertGreater(end - start, 1.5)
+
+    def test_never_bridges_audio_that_differs_between_occurrences(self) -> None:
+        # The hits are the same distance apart each time, but what is between
+        # them differs: show audio, not cue. No stretch of the cue agrees for
+        # --min-length, so there is no clip.
+        cues: list[np.ndarray] = []
+        for _ in range(3):
+            c = self.cue.copy()
+            a, b = round(self.HITS[0][1] * RATE), round(self.HITS[1][0] * RATE)
+            c[a:b] = noise(self.rng, (b - a) / RATE, 30)
+            cues.append(c)
+        with self.assertRaisesRegex(cue.CueError, "agree"):
+            cue.find_clip(self.windows(cues), 3.0)
+
+    def test_never_bridges_silence(self) -> None:
+        # Silence is no evidence the occurrences share anything.
+        c = self.cue.copy()
+        c[round(self.HITS[0][1] * RATE) : round(self.HITS[1][0] * RATE)] = 0
+        windows = self.windows([c] * 3, room=0)
+        with self.assertRaisesRegex(cue.CueError, "agree"):
+            cue.find_clip(windows, 3.0)
+
+
 class CheckTest(unittest.TestCase):
     def setUp(self) -> None:
         rng = np.random.default_rng(9)

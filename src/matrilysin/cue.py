@@ -14,11 +14,12 @@ two or more, from more than one episode if you can: a clip cut from one episode
 may fit only that episode's mastering.
 
 It lines the occurrences up and keeps the longest stretch where they all agree,
-cut from whichever occurrence agrees best with the rest. The edges the host
-talks over differ between occurrences, so they are left out of the clip, and so
-out of the cut: a cut that starts late or ends early leaves a sliver of bumper
-in, never show. The clip is written as 8 kHz mono WAV, the samples the matcher
-sees.
+cut from whichever occurrence agrees best with the rest. Quiet cue between loud
+parts need only agree loosely, but silence never counts, and the stretch starts
+and ends where they agree closely. The edges the host talks over differ between
+occurrences, so they are left out of the clip, and so out of the cut: a cut that
+starts late or ends early leaves a sliver of bumper in, never show. The clip is
+written as 8 kHz mono WAV, the samples the matcher sees.
 
 Then it matches the clip against every episode given, and every one in --dir,
 timed or not. It reports its score at each time given, and at each quarter of
@@ -56,6 +57,10 @@ from matrilysin.net import DownloadError, download, fetch_feed
 FRAME_S = 0.1
 STEP_S = 0.02
 MIN_ALIGN = 0.5  # a probe from the cue scores more than this where the cue is
+# Between frames that agree, frames that score this or more in every occurrence
+# are the same audio, quieter: a bed under room tone that differs. Show audio
+# that differs, and silence, score about 0.
+BRIDGE = 0.4
 NEAR_S = 1.0  # a match this close to where an occurrence was found is that one
 DEFAULT_SLOP = 2.0
 DEFAULT_MIN_LENGTH = 1.0
@@ -144,6 +149,19 @@ def longest_run(ok: npt.NDArray[np.bool_]) -> tuple[int, int]:
     return int(starts[k]), int(ends[k])
 
 
+def longest_span(strong: npt.NDArray[np.bool_], weak: npt.NDArray[np.bool_]) -> tuple[int, int]:
+    """[first, end) of the longest stretch that starts and ends True in strong
+    and is True in weak throughout; (0, 0) if there is none. strong implies
+    weak."""
+    edges = np.diff(np.concatenate(([0], weak.astype(np.int8), [0])))
+    best = (0, 0)
+    for a, b in zip(np.flatnonzero(edges == 1), np.flatnonzero(edges == -1), strict=True):
+        hits = np.flatnonzero(strong[a:b])
+        if hits.size and hits[-1] + 1 - hits[0] > best[1] - best[0]:
+            best = (int(a + hits[0]), int(a + hits[-1] + 1))
+    return best
+
+
 def best_score(hay: Audio, needle: Audio) -> tuple[int, float]:
     """Where needle scores best in hay, and that score; (0, 0.0) if it can't fit."""
     score = match.similarity(hay, needle)
@@ -212,10 +230,12 @@ def _try_source(  # noqa: PLR0913, PLR0917 -- one step of find_clip, with its ar
     for i, (w, d) in enumerate(zip(windows, offsets, strict=True)):
         if i != ref:
             worst = np.minimum(worst, ncc_frames(ref_w[lo:hi], w.samples[lo + d : hi + d], frame))
-    first, end = longest_run(worst[::step] >= thresh)
+    frames = worst[::step]
+    first, end = longest_span(frames >= thresh, frames >= min(BRIDGE, thresh))
     # A frame agrees if it holds some cue, however little: a loud cue swamps the
-    # rest. So the cue's edge may be anywhere in the run's outermost frames, but
+    # rest. So the cue's edge may be anywhere in the span's outermost frames, but
     # runs through their inner ends: the clip stops there, never past the cue.
+    # Only frames inside the span may agree less, as quiet cue does.
     start, stop = lo + first * step + frame, lo + (end - 1) * step
     agree_s = max(0, stop - start) / rate
     if agree_s < min_length_s:
@@ -260,8 +280,11 @@ def find_clip(
     Each window in turn is the source: a probe from the middle of where its cue
     should be (length_s from its at) finds the cue in every other window, which
     lines them up. Then the stretch is the longest run of FRAME_S frames where
-    every window scores thresh or more against the source, less its outermost
-    frame at each end: the cue's edge is somewhere in that frame.
+    every window scores BRIDGE or more against the source, from its first frame
+    where every window scores thresh or more to its last, less that outermost
+    frame at each end: the cue's edge is somewhere in that frame. So a sparse
+    cue, mostly quiet between loud hits, runs from hit to hit, across the quiet
+    between them but not across silence.
 
     Raises CueError if no window gives a clip at least min_length_s long.
     """

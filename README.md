@@ -57,12 +57,16 @@ edge of one occurrence trims that edge from the clip, and each edge stops up to
 of bumper in rather than cut show.
 
 Tried on six cues from two shows: with times within a second and a length at
-least the cue's, four gave clips that found every cue the hand-cut clips did,
-and nothing else. Times off by more than `--slop` (2 s by default) can lock it
-onto another recurring sound nearby, which the per-episode counts show. It
-can't make a clip of a cue that is mostly quiet between short loud hits: the
-quiet stretches differ between episodes, so the occurrences never agree for
-long. Cut that kind by hand, with `plot`.
+least the cue's, five gave clips that found every cue the hand-cut clips did.
+Four matched nothing else. The fifth is a bumper that is mostly quiet between
+short loud hits: the quiet between hits need only agree loosely, so the clip runs
+from hit to hit, but silence never counts, so a hit set off by silence is left
+out. Its clip gave one or two other matches, each in an episode's first 30
+seconds, which the planner ignores, or between two bumpers. Outside those times
+and lengths, three runs gave a clip of about one hit, 1 to 1.6 s, that matched
+in 24 to 28 places, most of them inside ad breaks: a short clip needs the
+listen. Times off by more than `--slop` (2 s by default) can lock it onto
+another recurring sound nearby, which the per-episode counts show.
 
 ## Deploying fetch
 
