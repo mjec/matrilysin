@@ -210,7 +210,8 @@ own risk.
 ## The name
 
 [Matrilysin](https://en.wikipedia.org/wiki/MMP7), also known as MMP-7, is a
-protein that breaks down the extracellular matrix by breaking peptide bonds
-inside amino acids. So it splits stuff up. It's also known by MMP, an initialism
-I wanted to use because this project is a bit of a response to my inability to
-find success with a different project.
+protein that breaks down the extracellular matrix by cutting the peptide
+bonds within other proteins. So it splits stuff up. It's one of the matrix
+metalloproteinases, or MMPs, an initialism I wanted to use because this
+project is a bit of a response to my inability to find success with a
+different project.
