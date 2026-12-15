@@ -16,7 +16,8 @@ recognition or language model is involved, and ads without cues stay in.
 - `matrilysin plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
 - `matrilysin cue`: cut a cue clip from a few times you heard the cue, given
-  roughly, and report everywhere else the clip matches.
+  roughly, and report where else it matches, in episodes you timed and ones
+  you didn't. It can download a sample of a feed's episodes to find them in.
 
 All four need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (fetch also
 `ffprobe`, which comes with it). Run them from the repository root:
@@ -25,8 +26,43 @@ All four need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (fetch also
 uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://feeds.example/
 uv run matrilysin trial --workdir ~/cue-trial
 uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters
-uv run matrilysin cue ep1.mp3@12:34 ep1.mp3@45:10 ep2.mp3@3:02 --length 6 -o cues/begin.wav
+uv run matrilysin cue eps/A.mp3@12:34 eps/B.mp3@3:02 --length 6 --dir eps -o cues/begin.wav
 ```
+
+## Making a cue clip
+
+1. Download a few episodes, picked at random from the feed's last year:
+
+   ```sh
+   uv run matrilysin cue --feed https://example.com/feed.rss --dir eps --sample 5
+   ```
+
+2. Listen to two or three of them, from different episodes, and note when the
+   cue starts, to within a second, and about how long it runs.
+3. Cut the clip, and check it against every episode in `eps`:
+
+   ```sh
+   uv run matrilysin cue eps/A.mp3@12:34 eps/B.mp3@3:02 eps/C.mp3@41:07 \
+       --length 4 --dir eps -o cues/begin.wav
+   ```
+
+4. Read the report. Every time you gave should score 0.8 or more. Every match
+   marked `*` is somewhere you didn't give: listen to each, as it is either a
+   cue you didn't list or show audio the clip would cut. An episode with more or
+   fewer matches than the rest is worth a listen too.
+
+The clip is the stretch all your occurrences share, so a host talking over one
+edge of one occurrence trims that edge from the clip, and each edge stops up to
+0.1 s inside the shared audio, never past it: a cut made with it leaves a sliver
+of bumper in rather than cut show.
+
+Tried on six cues from two shows: with times within a second and a length at
+least the cue's, four gave clips that found every cue the hand-cut clips did,
+and nothing else. Times off by more than `--slop` (2 s by default) can lock it
+onto another recurring sound nearby, which the per-episode counts show. It
+can't make a clip of a cue that is mostly quiet between short loud hits: the
+quiet stretches differ between episodes, so the occurrences never agree for
+long. Cut that kind by hand, with `plot`.
 
 ## Deploying fetch
 
