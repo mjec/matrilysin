@@ -15,6 +15,11 @@ needs evidence it never cuts show content.
 `src/matrilysin/plan.py`'s docstring is the spec for the cut planner. Read it
 before changing how cuts are planned, and keep it in step with the code.
 
+`docs/` is how to use it, and changes with the code it describes, in the same
+commit. `docs/config.md` documents every `config.toml` setting, and holds
+`CONFIG_TOML_EXAMPLE` verbatim: `tests/test_config.py` fails if a setting,
+a default or the example drifts from `config.py`.
+
 ## Layout
 
 The package is `src/matrilysin/`, built with uv_build. The first seven modules

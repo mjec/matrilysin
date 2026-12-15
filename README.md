@@ -42,9 +42,9 @@ They need [uv](https://docs.astral.sh/uv/), `ffmpeg` and `ffprobe`. ffmpeg is a
 deliberate dependency: it's what stream-copies MP3 and M4A without
 re-encoding.
 
-**How to use them is in the [wiki](https://github.com/mjec/matrilysin/wiki):**
-getting started, finding a show's cues, releasing and deploying. Each command
-also has `--help`.
+**How to use them is in [docs/](docs/README.md):** getting started, the
+[config file](docs/config.md), finding a show's cues, releasing and deploying.
+Each command also has `--help`.
 
 ## Security
 

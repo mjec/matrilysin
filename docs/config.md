@@ -1,0 +1,123 @@
+# config.toml
+
+One file says which shows to cut, with which cue clips, and how. `trial` and
+`fetch` read it from their `--workdir`. Cue clip paths are relative to it.
+
+## A file to start from
+
+Copy this into `config.toml` in your workdir, or run `matrilysin trial
+--workdir DIR` once with no config there and it writes this for you. Replace
+the show with yours.
+
+```toml
+# Settings every show shares unless it sets its own: any show setting but its
+# feed and cue clips.
+[defaults]
+# thresh = 0.8              # minimum similarity for a cue match
+# rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
+# clear_zone = 30           # seconds after the head and before the tail with no begin/end
+# min_gap = 30              # shortest break, and the space every begin/end bumper needs
+# merge_gap = 5             # matches closer than this are one bumper; under min_gap
+# episodes = 5              # trial: how many to sample
+# keep = 10                 # fetch: serve the newest 10 (default: all)
+# start = 3                 # fetch: how many to cut on the first run (default: keep, or 3)
+# exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
+
+# The fetcher's limits. An episode past either size is rejected, unless it's
+# only too long to cut, when it's served uncut. A download past its time is
+# tried again next run.
+[fetch]
+# max_episode_hours = 6
+# max_episode_mb = 1024
+# download_minutes = 30
+
+# One table per show, [shows.NAME]. Paths are relative to this file. Each cue
+# is optional, but begin and end go together, and each cue needs its limit
+# (seconds, with slack). A show whose breaks open and close with the same sting
+# has one clip for both, bumper = "cues/show-bumper.wav" (with max_break), and
+# needs begin or end only for a break that opens or closes differently.
+# max_tail without a tail clip lets a break still open at the end run to the
+# end of the file.
+[shows.money-stuff]
+feed = "https://example.com/feed.rss"
+head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
+max_head = 180
+begin = "cues/money-stuff-begin.wav"  # mid-roll: begin cue to end cue
+end = "cues/money-stuff-end.wav"
+max_break = 400
+tail = "cues/money-stuff-tail.wav"    # post-roll: this cue to end of file
+max_tail = 240
+```
+
+## Layout
+
+Three tables, and nothing else:
+
+- `[shows.NAME]`: one per show. NAME becomes a directory name, so it's
+  letters, digits, `-` and `_`, starting with a letter or digit.
+- `[defaults]`: settings every show shares unless it sets its own. It can hold
+  any show setting except `feed` and the cue clips.
+- `[fetch]`: limits on what `fetch` will download and cut.
+
+A file with no shows is valid, and does nothing. An unknown table or key is an
+error, naming where it is, rather than ignored.
+
+## A show
+
+| Setting     | Default  | Meaning                                                                                                    |
+| ----------- | -------- | ---------------------------------------------------------------------------------------------------------- |
+| `feed`      | required | The show's RSS feed URL, http or https.                                                                    |
+| `head`      | none     | Pre-roll cue: cut from the start of the file to the end of the first head match.                           |
+| `begin`     | none     | Mid-roll cue that opens a break: cut from it to the next end cue.                                          |
+| `end`       | none     | Mid-roll cue that closes a break.                                                                          |
+| `bumper`    | none     | Mid-roll cue that both opens and closes breaks, for shows whose breaks open and close with the same sting. |
+| `tail`      | none     | Post-roll cue: cut from the start of the tail match to the end of the file.                                |
+| `max_head`  | none     | Longest head cut, in seconds. Required with `head`.                                                        |
+| `max_break` | none     | Longest mid-roll break, in seconds. Required with `begin`, `end` or `bumper`.                              |
+| `max_tail`  | none     | Longest tail cut, in seconds. Required with `tail`.                                                        |
+
+Cue clips are audio files, usually short WAVs cut with `matrilysin cue`: see
+[Finding a cue for a new show](finding-a-cue.md). A show needs at
+least one. `begin` and `end` go together, unless there's a `bumper`: then
+either can be added for a break that opens or closes differently.
+
+Set the limits with slack: a break longer than its limit is left in, and
+noted. `max_tail` without a `tail` clip lets a break still open at the end of
+the file run to the end.
+
+## Matching and planning
+
+These can go in `[defaults]` or in a show. The planner's rules are the
+docstring of [`plan.py`](../src/matrilysin/plan.py).
+
+| Setting         | Default | Meaning                                                                                                                                                               |
+| --------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `thresh`        | 0.8     | The similarity, above 0 and at most 1, a clip must reach to match.                                                                                                    |
+| `rescue_thresh` | 0.8     | The similarity the quarter of a begin or end clip away from the show must reach to complete a break whose other cue matched. For cues the host talks over.            |
+| `clear_zone`    | 30      | Seconds after the head cut and before the tail cut (or the file's start and end) where begin and end matches are ignored, for intros and outros that share the sting. |
+| `min_gap`       | 30      | Seconds. A mid-roll match closer than this to another is dropped, and its audio left in: real ones are separated by a break or a show segment.                        |
+| `merge_gap`     | 5       | Seconds. Mid-roll matches closer than this are one bumper. Must be under `min_gap`.                                                                                   |
+| `exclude`       | none    | A regular expression, matched anywhere in an episode's title, ignoring case. `trial` and `fetch` skip episodes it matches, such as reruns with older bumpers.         |
+
+## trial and fetch
+
+These can go in `[defaults]` or in a show.
+
+| Setting    | Default        | Meaning                                                                                                                              |
+| ---------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `episodes` | 5              | `trial`: how many episodes to sample.                                                                                                |
+| `keep`     | all            | `fetch`: serve the newest this many episodes, deleting older ones.                                                                   |
+| `start`    | `keep`, else 3 | `fetch`: on a show's first run, cut only the newest this many, and record the rest as skipped. A whole number above 0, as is `keep`. |
+
+`fetch` looks at each episode once. Changing `exclude` or `start` later neither
+pulls in old episodes nor removes served ones.
+
+## [fetch]
+
+Limits on each episode, in the units people think in. Each must be above 0.
+
+| Setting             | Default | Meaning                                                                                                      |
+| ------------------- | ------- | ------------------------------------------------------------------------------------------------------------ |
+| `max_episode_hours` | 6       | An episode longer than this isn't cut, and is served uncut.                                                  |
+| `max_episode_mb`    | 1024    | An episode bigger than this, in MiB, is rejected, and not served at all.                                     |
+| `download_minutes`  | 30      | A download that takes longer is abandoned and tried again next run. After a week of failures, it's rejected. |

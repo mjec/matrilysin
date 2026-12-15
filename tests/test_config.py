@@ -6,6 +6,7 @@ Run from the repository root:
 
 import datetime
 import os
+import re
 import tempfile
 import unittest
 
@@ -266,6 +267,47 @@ class FindConfigTest(unittest.TestCase):
         with open(os.path.join(d, "config.toml"), "w") as f:
             f.write("")
         self.assertEqual(config.find_config(d), os.path.join(d, "config.toml"))
+
+
+DOCS = os.path.join(os.path.dirname(__file__), os.pardir, "docs", "config.md")
+
+
+class DocsTest(unittest.TestCase):
+    """docs/config.md stays in step with config.py: it documents every setting
+    and no other, with the defaults the code uses, and its example is the one
+    trial writes."""
+
+    def setUp(self) -> None:
+        with open(DOCS, encoding="utf-8") as f:
+            self.doc = f.read()
+        # A settings table's rows: | `key` | default | meaning |
+        self.rows = {
+            m[1]: m[2].strip() for m in re.finditer(r"^\|\s*`([a-z_]+)`\s*\|([^|]*)\|", self.doc, flags=re.MULTILINE)
+        }
+
+    def test_the_example_is_the_one_trial_writes(self) -> None:
+        blocks = re.findall(r"^```toml\n(.*?)^```$", self.doc, flags=re.MULTILINE | re.DOTALL)
+        self.assertIn(config.CONFIG_TOML_EXAMPLE, blocks)
+
+    def test_every_setting_is_documented_and_no_other(self) -> None:
+        self.assertEqual(set(self.rows), config.SHOW_KEYS | set(config.FETCH_KEYS))
+
+    def test_the_documented_defaults_are_the_codes(self) -> None:
+        limits = config.Limits()
+        defaults: dict[str, float] = {
+            "thresh": match.DEFAULT_THRESH,
+            "rescue_thresh": config.DEFAULT_RESCUE_THRESH,
+            "clear_zone": config.DEFAULT_CLEAR_ZONE,
+            "min_gap": config.DEFAULT_MIN_GAP,
+            "merge_gap": plan.MERGE_GAP,
+            "episodes": config.DEFAULT_EPISODES,
+            "max_episode_hours": limits.max_episode_s / 3600,
+            "max_episode_mb": limits.max_episode_bytes / 1024**2,
+            "download_minutes": limits.download_deadline_s / 60,
+        }
+        for key, value in defaults.items():
+            with self.subTest(key=key):
+                self.assertEqual(self.rows[key], f"{value:g}")
 
 
 if __name__ == "__main__":
