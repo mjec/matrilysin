@@ -86,7 +86,8 @@ def pool_max(score: Scores, size: int) -> tuple[Scores, npt.NDArray[np.intp]]:
     in score. The last run may be short."""
     full = score.size // size * size
     blocks = score[:full].reshape(-1, size)
-    best = blocks.argmax(axis=1)
+    # numpy < 2.5 types argmax(axis=...) as Any, which makes arange unknown.
+    best: npt.NDArray[np.intp] = blocks.argmax(axis=1)
     values = blocks[np.arange(best.size), best]
     positions = best + np.arange(best.size) * size
     if full < score.size:
