@@ -56,18 +56,6 @@ edge of one occurrence trims that edge from the clip, and each edge stops up to
 0.1 s inside the shared audio, never past it: a cut made with it leaves a sliver
 of bumper in rather than cut show.
 
-Tried on six cues from two shows: with times within a second and a length at
-least the cue's, five gave clips that found every cue the hand-cut clips did.
-Four matched nothing else. The fifth is a bumper that is mostly quiet between
-short loud hits: the quiet between hits need only agree loosely, so the clip runs
-from hit to hit, but silence never counts, so a hit set off by silence is left
-out. Its clip gave one or two other matches, each in an episode's first 30
-seconds, which the planner ignores, or between two bumpers. Outside those times
-and lengths, three runs gave a clip of about one hit, 1 to 1.6 s, that matched
-in 24 to 28 places, most of them inside ad breaks: a short clip needs the
-listen. Times off by more than `--slop` (2 s by default) can lock it onto
-another recurring sound nearby, which the per-episode counts show.
-
 ## Deploying fetch
 
 fetch handles files other people choose: the feed, and the audio it points
@@ -197,7 +185,7 @@ represents my actual approach to working with Claude: as a pairing partner, with
 co-authorship.
 
 This project is designed for home use by me with very low stakes, and the coding
-standards represent that.
+standards reflect that.
 
 ## License and copyright
 
@@ -213,9 +201,8 @@ own risk.
 
 ## The name
 
-[Matrilysin](https://en.wikipedia.org/wiki/MMP7), also known as MMP-7, is a
-protein that breaks down the extracellular matrix by cutting the peptide
-bonds within other proteins. So it splits stuff up. It's one of the matrix
-metalloproteinases, or MMPs, an initialism I wanted to use because this
-project is a bit of a response to my inability to find success with a
-different project.
+[Matrilysin](https://en.wikipedia.org/wiki/MMP7), is a protein that breaks down
+the extracellular matrix by cutting the peptide bonds within other proteins. So
+it splits stuff up. It's one of the matrix metalloproteinases, or MMPs, an
+initialism I wanted to use because this project is a bit of a response to my
+inability to find success with a different project.
