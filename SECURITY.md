@@ -78,9 +78,6 @@ GitHub, and on who can push tags.
   point at loopback or private addresses, and fetch will request them. The
   response is only ever treated as audio, but the request is made. Firewall
   fetch's egress if that matters where it runs.
-- **`trial` doesn't confine ffmpeg.** It downloads episodes from the feed, then
-  decodes and cuts them without the format whitelist. Run it on a machine where
-  that's acceptable, or fix it as `cue` was.
 - **`state.json` isn't validated.** fetch deletes the file it names when it
   prunes an episode. Only fetch should write it.
 - **Cutting has no time limit.** Decoding and probing do, but ffmpeg's

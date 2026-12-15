@@ -43,7 +43,7 @@ from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
 from matrilysin import plan
-from matrilysin.audio import decode, write_cut, write_snippet
+from matrilysin.audio import EPISODE_FORMATS, decode, write_cut, write_snippet
 from matrilysin.breaks import find_breaks, load_needles
 from matrilysin.config import CONFIG_TOML_EXAMPLE, Show, find_config, load_config, without_excluded
 from matrilysin.feed import Episode, episode_filename, parse_feed
@@ -238,7 +238,7 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
         if os.path.exists(paths.cut_file(e)):
             os.remove(paths.cut_file(e))
         try:
-            found = find_breaks(decode(paths.episode(e)), needles, show)
+            found = find_breaks(decode(paths.episode(e), formats=EPISODE_FORMATS), needles, show)
             result.update(
                 duration=found.duration,
                 matches={k: [dataclasses.asdict(x) for x in ms] for k, ms in found.matches.items()},
@@ -248,11 +248,17 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
                 plan_notes=found.notes,
             )
             if found.cuts:
-                write_cut(paths.episode(e), paths.cut_file(e), keep_segments(found.cuts, found.duration))
+                write_cut(
+                    paths.episode(e),
+                    paths.cut_file(e),
+                    keep_segments(found.cuts, found.duration),
+                    formats=EPISODE_FORMATS,
+                )
                 os.makedirs(trash)
                 ext = os.path.splitext(paths.episode(e))[1]
                 for i, c in enumerate(found.cuts, 1):
-                    write_snippet(paths.episode(e), os.path.join(trash, f"{i:02}-{c.kind}{ext}"), c.start, c.end)
+                    snippet = os.path.join(trash, f"{i:02}-{c.kind}{ext}")
+                    write_snippet(paths.episode(e), snippet, c.start, c.end, formats=EPISODE_FORMATS)
         except RuntimeError as err:
             result["error"] = str(err)
         result["elapsed_s"] = round(time.monotonic() - t0, 1)

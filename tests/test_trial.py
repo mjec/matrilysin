@@ -10,8 +10,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from matrilysin import feed
+from matrilysin import audio, feed, plan
 from matrilysin import trial as c
+from matrilysin.config import Show
 
 UTC = datetime.UTC
 
@@ -40,6 +41,36 @@ class PickSpreadTest(unittest.TestCase):
     def test_n_of_one_is_the_newest(self) -> None:
         eps = [ep(d) for d in (30, 20, 10)]
         self.assertEqual([e.guid for e in c.pick_spread(eps, n=1, window_days=365)], ["g30"])
+
+
+class StepRunTest(unittest.TestCase):
+    def test_every_ffmpeg_call_is_confined_to_episode_formats(self) -> None:
+        # The episode is the feed's, so untrusted: ffmpeg may read it only as
+        # one of the formats an episode can be, as fetch does.
+        show = Show("bb", "https://feed.example/bb", {}, None, None, None, 0.5, 0.4, 1.0, 1.0, 3)
+        found = mock.Mock(
+            duration=100.0,
+            matches={},
+            partials={},
+            best_miss={},
+            cuts=[plan.Cut(10.0, 20.0, "break")],
+            notes=[],
+        )
+        with tempfile.TemporaryDirectory() as workdir:
+            paths = c.Paths(workdir, show)
+            with (
+                mock.patch.object(c, "load_needles"),
+                mock.patch.object(c, "find_breaks", return_value=found),
+                mock.patch.object(c, "decode") as decode,
+                mock.patch.object(c, "write_cut") as write_cut,
+                mock.patch.object(c, "write_snippet") as write_snippet,
+                mock.patch.object(c, "say"),
+            ):
+                c.step_run(show, paths, [ep(1)], rerun=False)
+        for call in (decode, write_cut, write_snippet):
+            with self.subTest(call._mock_name):
+                call.assert_called_once()
+                self.assertEqual(call.call_args.kwargs["formats"], audio.EPISODE_FORMATS)
 
 
 class PreflightTest(unittest.TestCase):

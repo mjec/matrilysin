@@ -128,5 +128,12 @@ def write_cut(src: str, dest: str, keep: Iterable[tuple[float, float]], formats:
         os.remove(f.name)
 
 
-def write_snippet(src: str, dest: str, start: float, end: float) -> None:
-    ffmpeg("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest, context="write_snippet")
+def write_snippet(src: str, dest: str, start: float, end: float, formats: Collection[str] | None = None) -> None:
+    """Stream-copy src from start to end into dest. formats confines reading
+    src as decode's does."""
+    confine = confined(sorted(formats)) if formats is not None else []
+    ffmpeg(
+        *confine,
+        *("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest),
+        context="write_snippet",
+    )

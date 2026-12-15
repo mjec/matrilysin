@@ -102,15 +102,20 @@ class AudioSmokeTest(unittest.TestCase):
             len(audio.decode(self.sources["mp3"], max_seconds=60)) / RATE, 10.0, delta=DECODE_SLACK_S
         )
 
-    def test_decode_and_write_cut_confined_to_formats(self) -> None:
+    def test_decode_and_writes_confined_to_formats(self) -> None:
         samples = audio.decode(self.sources["mp3"], formats=audio.EPISODE_FORMATS)
         self.assertAlmostEqual(len(samples) / RATE, 10.0, delta=DECODE_SLACK_S)
         audio.write_cut(self.sources["mp3"], self.out("confined.mp3"), [(1.0, 3.0)], formats=audio.EPISODE_FORMATS)
         self.assertAlmostEqual(seconds(self.out("confined.mp3")), 2.0, delta=EXCESS_PER_SEGMENT)
+        audio.write_snippet(self.sources["mp3"], self.out("snip.mp3"), 1.0, 3.0, formats=audio.EPISODE_FORMATS)
+        self.assertAlmostEqual(seconds(self.out("snip.mp3")), 2.0, delta=EXCESS_PER_SEGMENT)
         for refused in (
             lambda: audio.decode(self.sources["wav"], formats=audio.EPISODE_FORMATS),
             lambda: audio.write_cut(
                 self.sources["wav"], self.out("x.wav"), [(1.0, 3.0)], formats=audio.EPISODE_FORMATS
+            ),
+            lambda: audio.write_snippet(
+                self.sources["wav"], self.out("x.wav"), 1.0, 3.0, formats=audio.EPISODE_FORMATS
             ),
         ):
             with self.assertRaisesRegex(RuntimeError, "not on whitelist"):
