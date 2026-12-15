@@ -53,7 +53,8 @@ the headers in README.md's "Deploying fetch", from a host name of its own.
 
 **Releases** (`.github/workflows/`). Actions are pinned by commit SHA.
 Workflows get read-only tokens, except the release job, which can write
-releases and nothing else. A release's `requirements.txt` pins every runtime
+releases and nothing else, and no checkout leaves its token in `.git/config` for
+later steps, such as the build backend, to read. A release's `requirements.txt` pins every runtime
 dependency with its hash. `SHA256SUMS` comes from the same release, so it
 catches a corrupt download, not a tampered release: authenticity rests on
 GitHub, and on who can push tags.
