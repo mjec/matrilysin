@@ -39,7 +39,8 @@ audio anyone can craft. It always runs from an argument list, never a shell.
 fetch first has ffprobe check a file is audio in an episode format, then reads
 it with `-protocol_whitelist file` and `-format_whitelist` limited to those
 formats (mp3, mov/mp4/m4a, aac, ogg), so a crafted file can't make ffmpeg
-open URLs or other demuxers. `cue` decodes with the same whitelist.
+open URLs or other demuxers. `cue` and `trial` (decode, cut and
+snippets) use the same whitelist.
 
 **Files** (`feed.py`, `fetch.py`). Every file name built from feed data is a
 date, a slug of only `a-z0-9-`, a hash of the guid, and an extension from a
@@ -78,9 +79,6 @@ GitHub, and on who can push tags.
   point at loopback or private addresses, and fetch will request them. The
   response is only ever treated as audio, but the request is made. Firewall
   fetch's egress if that matters where it runs.
-- **`trial` doesn't confine ffmpeg.** It downloads episodes from the feed, then
-  decodes and cuts them without the format whitelist. Run it on a machine where
-  that's acceptable, or fix it as `cue` was.
 - **`state.json` isn't validated.** fetch deletes the file it names when it
   prunes an episode. Only fetch should write it.
 - **Cutting has no time limit.** Decoding and probing do, but ffmpeg's

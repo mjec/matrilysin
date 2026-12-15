@@ -161,5 +161,21 @@ class WriteCutTest(unittest.TestCase):
         self.assertNotIn("-format_whitelist", self.write_cut())
 
 
+class WriteSnippetTest(unittest.TestCase):
+    def write_snippet(self, **kwargs: Any) -> list[str]:
+        run = ran()
+        with mock.patch.object(audio.subprocess, "run", run):
+            audio.write_snippet("ep.mp3", "snip.mp3", 1.0, 2.0, **kwargs)
+        return run.call_args.args[0]
+
+    def test_confined_to_formats_and_files_when_given_formats(self) -> None:
+        args = self.write_snippet(formats=audio.EPISODE_FORMATS)
+        self.assertEqual(option(args, "-format_whitelist"), EPISODE_WHITELIST)
+        self.assertEqual(option(args, "-protocol_whitelist"), "file")
+
+    def test_unconfined_without_formats(self) -> None:
+        self.assertNotIn("-format_whitelist", self.write_snippet())
+
+
 if __name__ == "__main__":
     unittest.main()
