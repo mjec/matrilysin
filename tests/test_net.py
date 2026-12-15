@@ -7,6 +7,7 @@ Run from the repository root:
 
 import http.client
 import http.server
+import importlib.metadata
 import itertools
 import os
 import tempfile
@@ -36,6 +37,11 @@ class Redirector(http.server.BaseHTTPRequestHandler):
 
     def log_message(self, format: str, *args: object) -> None:
         pass
+
+
+class UserAgentTest(unittest.TestCase):
+    def test_names_the_installed_version(self) -> None:
+        self.assertEqual(net.USER_AGENT, f"matrilysin/{importlib.metadata.version('matrilysin')}")
 
 
 class RedirectTest(unittest.TestCase):

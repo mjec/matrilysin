@@ -9,6 +9,7 @@ way in.
 
 import contextlib
 import http.client
+import importlib.metadata
 import os
 import time
 import urllib.error
@@ -18,7 +19,7 @@ from typing import IO, Any, BinaryIO, override
 
 from matrilysin.feed import ENCLOSURE_SCHEMES, MAX_FEED_BYTES
 
-USER_AGENT = "matrilysin/0.1"
+USER_AGENT = f"matrilysin/{importlib.metadata.version('matrilysin')}"
 FEED_TIMEOUT_S = 60
 # Per socket operation, so a server trickling bytes never trips it: hence the
 # deadline.
