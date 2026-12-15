@@ -188,9 +188,9 @@ npm run check   # typecheck, lint, test
 ## AI Usage
 
 Code was produced with significant input from Claude Code Opus 5.5. Commits made
-using Claude have that recoreded in the `co-authored-by` trailer. This
+using Claude have that recorded in the `co-authored-by` trailer. This
 represents my actual approach to working with Claude: as a pairing partner, with
-coauthorship.
+co-authorship.
 
 This project is designed for home use by me with very low stakes, and the coding
 standards represent that.
