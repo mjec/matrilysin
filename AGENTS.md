@@ -61,6 +61,14 @@ Python and Node. They fail, rather than skip, without ffmpeg, and make their
 audio with ffmpeg's lavfi source: never commit audio for them.
 CI runs them in their own job; `npm run check` does not.
 
+`bench/cue-sweep/` sweeps `cue`'s `find_clip` over a reviewed trial's real
+audio: hundreds of runs with stated times and lengths off by known amounts,
+each clip scored for recall and extra matches over every episode. **Run it
+before and after changing how `cue` finds clips**, and compare: that's the
+evidence a change keeps every cue and doesn't add matches. It needs a trial
+workdir that isn't in the repo, so neither CI nor `npm run check` runs it;
+lint and pyright do check it.
+
 ## Commands
 
 Python goes through uv, never a global interpreter or pip. JS tooling and
@@ -75,6 +83,7 @@ npm run typecheck            # tsc + pyright (strict)
 npm run lint                 # eslint + ruff
 npm run check                # all of the above
 npm run smoke                # smoke/: needs ffmpeg and ffprobe on PATH
+npm run bench -- TRIAL OUT   # bench/cue-sweep/: about 30 min; see its --help
 ```
 
 Runtime needs `ffmpeg` and `ffprobe`, which ship together, on PATH. That's

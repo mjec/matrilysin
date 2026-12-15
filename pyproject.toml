@@ -46,7 +46,7 @@ select = [
 max-doc-length = 90
 
 [tool.pyright]
-include = ["src", "tests", "smoke"]
+include = ["src", "tests", "smoke", "bench"]
 venvPath = "."
 venv = ".venv"
 typeCheckingMode = "strict"
