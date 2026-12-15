@@ -9,8 +9,8 @@ name: Release
 #                                       with hashes, for --require-hashes
 #   SHA256SUMS                          of the three above
 #
-# README.md's "Releasing" and "Deploying from a release" say how to cut one and
-# install one.
+# The wiki's "Releasing and deploying" page says how to cut one and install
+# one.
 
 on:
   push:

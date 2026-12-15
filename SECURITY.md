@@ -49,7 +49,7 @@ renamed.
 
 **What's served.** The rewritten `feed.xml` keeps upstream's markup, titles and
 descriptions included, so it can carry a script. It's safe to serve only with
-the headers in README.md's "Deploying fetch", from a host name of its own.
+the headers in [Serving `--out`](#serving---out), from a host name of its own.
 
 **Releases** (`.github/workflows/`). Actions are pinned by commit SHA.
 Workflows get read-only tokens, except the release job, which can write
@@ -61,11 +61,12 @@ GitHub, and on who can push tags.
 
 ## What the deployment must do
 
-- Serve `--out` with README.md's `Content-Type`, `Content-Security-Policy` and
-  `X-Content-Type-Options` headers, from its own host name.
+- Serve `--out` with the `Content-Type`, `Content-Security-Policy` and
+  `X-Content-Type-Options` headers [below](#serving---out), from its own host
+  name.
 - Run fetch as its own user, with write access to its work directory and
-  `--out` only: README.md has a systemd unit. Nothing else should be able to
-  write the work directory, as `state.json` is trusted.
+  `--out` only: there's a [systemd unit below](#running-fetch). Nothing else
+  should be able to write the work directory, as `state.json` is trusted.
 - Keep ffmpeg patched, and run `matrilysin fetch --self-test` after upgrading
   it, or Python.
 - Limit fetch's outbound network if the host can reach anything private (see
@@ -73,6 +74,54 @@ GitHub, and on who can push tags.
 - Keep credentials out of feed URLs, or keep fetch's logs private: errors can
   include URLs.
 - Run one fetch at a time: fetch has no lock of its own.
+
+### Serving `--out`
+
+On every file:
+
+```nginx
+location / {
+    root /srv/feeds;
+    types {
+        application/rss+xml xml;
+        audio/mpeg mp3;
+        audio/mp4 m4a mp4;
+        audio/aac aac;
+        audio/ogg ogg oga opus;
+    }
+    add_header Content-Security-Policy "default-src 'none'; sandbox" always;
+    add_header X-Content-Type-Options nosniff always;
+}
+```
+
+Checked in Chromium: an XHTML `<script>` in a feed served as `application/xml`
+ran; served as `application/rss+xml`, or with the policy above, it didn't.
+Nothing here needs scripts, so the policy costs nothing.
+
+### Running fetch
+
+A starting point, with a release installed at `/opt/matrilysin/venv`:
+
+```ini
+# matrilysin-fetch.service
+[Service]
+Type=oneshot
+User=matrilysin
+ExecStart=/opt/matrilysin/venv/bin/matrilysin fetch \
+    --workdir /var/lib/matrilysin --out /srv/feeds \
+    --base-url https://feeds.example/
+ProtectSystem=strict
+ReadWritePaths=/var/lib/matrilysin /srv/feeds
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+# matrilysin-fetch.timer
+[Timer]
+OnCalendar=hourly
+[Install]
+WantedBy=timers.target
+```
 
 ## Known gaps
 
