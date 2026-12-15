@@ -4,7 +4,7 @@ From nothing to a show's ad-free feed.
 
 ## What you need
 
-- [uv](https://docs.astral.sh/uv/), which brings Python 3.11 or later;
+- [uv](https://docs.astral.sh/uv/), which brings Python 3.12 or later;
 - `ffmpeg` and `ffprobe` on PATH, which ship together.
 
 From a checkout, `uv sync` installs the `matrilysin` command into `.venv`. Run

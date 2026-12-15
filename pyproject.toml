@@ -4,7 +4,7 @@ version = "0.0.0"
 description = "Cut podcast ad breaks bounded by recurring cue sounds"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE"]
-requires-python = ">=3.11"
+requires-python = ">=3.12"
 dependencies = ["numpy>=2", "scipy>=1.13"]
 
 [project.scripts]
