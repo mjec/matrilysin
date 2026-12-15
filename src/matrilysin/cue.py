@@ -483,7 +483,8 @@ def cut_and_check(args: argparse.Namespace, occurrences: Sequence[tuple[str, str
         episodes: dict[str, npt.NDArray[np.int16]] = {}
         for file in episode_files(occurrences, args.dir):
             print(f"decoding {file}", flush=True)
-            episodes[file] = audio.decode(file)
+            # Confined as fetch's are: --feed's downloads are anyone's files.
+            episodes[file] = audio.decode(file, formats=audio.EPISODE_FORMATS)
         windows = windows_for(episodes, occurrences, args.length, args.slop)
         clip = find_clip(windows, args.length, thresh=args.thresh, min_length_s=args.min_length)
     except (RuntimeError, CueError) as err:

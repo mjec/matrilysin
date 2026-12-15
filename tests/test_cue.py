@@ -17,7 +17,7 @@ from unittest import mock
 
 import numpy as np
 
-from matrilysin import cue, match
+from matrilysin import audio, cue, match
 from matrilysin.feed import Episode
 from matrilysin.match import RATE
 
@@ -261,6 +261,32 @@ class EpisodeFilesTest(unittest.TestCase):
             spelled = d.replace(os.sep, "/") + "/./a.mp3"
             files = cue.episode_files([("x", spelled, 1.0), ("y", spelled, 9.0)], d)
             self.assertEqual(files, [os.path.abspath(os.path.join(d, n)) for n in ("a.mp3", "b.mp3")])
+
+
+class CutAndCheckTest(unittest.TestCase):
+    def test_decodes_episodes_only_as_episode_formats(self) -> None:
+        # --feed's downloads are anyone's files: ffmpeg must read them as fetch
+        # does, confined to the demuxers an episode can need, and local files.
+        rng = np.random.default_rng(14)
+        clip = noise(rng, 3.0, 1000)
+        hays: dict[str, np.ndarray] = {}
+        for name, at in (("a.mp3", 10.0), ("b.mp3", 20.0)):
+            hays[name] = noise(rng, 40, 1000)
+            hays[name][round(at * RATE) : round(at * RATE) + clip.size] = clip
+
+        def fake_decode(path: str, **_: object) -> np.ndarray:
+            return hays[os.path.basename(path)]
+
+        decode = mock.Mock(side_effect=fake_decode)
+        args = mock.Mock(dir=None, length=3.0, slop=2.0, thresh=0.8, min_length=1.0)
+        with tempfile.TemporaryDirectory() as d:
+            args.output = os.path.join(d, "cue.wav")
+            occurrences = [("a@10", os.path.abspath("a.mp3"), 10.0), ("b@20", os.path.abspath("b.mp3"), 20.0)]
+            with mock.patch.object(cue.audio, "decode", decode), contextlib.redirect_stdout(io.StringIO()):
+                self.assertTrue(cue.cut_and_check(args, occurrences))
+        self.assertEqual(decode.call_count, 2)
+        for call in decode.call_args_list:
+            self.assertEqual(call.kwargs.get("formats"), audio.EPISODE_FORMATS)
 
 
 class MainTest(unittest.TestCase):
