@@ -1,6 +1,12 @@
 """Cut a cue clip from a few times you heard the cue, and check it.
 
-    uv run matrilysin cue ep1.mp3@12:34 ep1.mp3@45:10 ep2.mp3@3:02 --length 6
+    uv run matrilysin cue --feed URL --dir eps --exclude "best of"  # 1. download 5
+    uv run matrilysin cue eps/A.mp3@12:34 eps/B.mp3@3:02 --length 6 --dir eps
+                                                                    # 2. cut, check
+
+--feed downloads --sample episodes, picked at random from the feed's last year,
+into --dir, and stops if no times are given: listen to them for the cue. The
+pick is saved in --dir, so a later run reuses it.
 
 Each OCCURRENCE is FILE@TIME: about when the cue starts, as SS, MM:SS or
 HH:MM:SS, give or take --slop seconds. --length is about how long it runs. Give
@@ -14,28 +20,36 @@ out of the cut: a cut that starts late or ends early leaves a sliver of bumper
 in, never show. The clip is written as 8 kHz mono WAV, the samples the matcher
 sees.
 
-Then it matches the clip against every episode given and reports its score at
-each time given, and at each quarter of the clip there (what rescues a
-talked-over cue), and every match at a time not given. Check those by ear: each
-is a cue you didn't list, or show audio the clip would cut. Exits 1 if the clip
-misses a time given. Needs ffmpeg on PATH.
+Then it matches the clip against every episode given, and every one in --dir,
+timed or not. It reports its score at each time given, and at each quarter of
+the clip there (what rescues a talked-over cue), then each episode's matches,
+starring those at no time given. Check those by ear: each is a cue you didn't
+list, or show audio the clip would cut. An episode with fewer or more matches
+than the rest is worth a listen too: on real audio, a clip that locked onto the
+wrong recurring sound showed up that way, not in its scores at the times given.
+Exits 1 if the clip misses a time given. Needs ffmpeg on PATH.
 """
 
 import argparse
 import dataclasses
+import datetime
+import json
 import os
+import random
 import re
 import shutil
 import sys
 import wave
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 import numpy as np
 import numpy.typing as npt
 
 from matrilysin import audio, match
+from matrilysin.feed import AUDIO_EXTENSIONS, Episode, episode_filename, parse_feed
 from matrilysin.match import RATE, Audio
+from matrilysin.net import DownloadError, download, fetch_feed
 
 # Occurrences are compared over stretches FRAME_S long, STEP_S apart. The clip
 # stops up to FRAME_S + STEP_S short of each edge of what they share, never past.
@@ -45,6 +59,9 @@ MIN_ALIGN = 0.5  # a probe from the cue scores more than this where the cue is
 NEAR_S = 1.0  # a match this close to where an occurrence was found is that one
 DEFAULT_SLOP = 2.0
 DEFAULT_MIN_LENGTH = 1.0
+DEFAULT_SAMPLE = 5
+SAMPLE_WINDOW_DAYS = 365  # --feed picks from the year before the newest episode
+SELECTION = "selection.json"  # --feed's pick, in --dir
 
 
 class CueError(Exception):
@@ -83,7 +100,8 @@ class Found:
 @dataclasses.dataclass(frozen=True)
 class Report:
     found: list[Found]
-    unstated: list[tuple[str, match.Match]]  # (file, match) at no time given
+    # file -> its matches, each with whether it is at a time given
+    by_file: dict[str, list[tuple[match.Match, bool]]]
     best_miss: float  # the best peak below thresh in any episode
 
 
@@ -208,9 +226,21 @@ def _try_source(  # noqa: PLR0913, PLR0917 -- one step of find_clip, with its ar
             1 - agree_s / min_length_s,
         )
 
+    # Which window's start bounds the overlap, and which window's end.
+    first_w = max(range(len(windows)), key=lambda i: -offsets[i])
+    last_w = min(range(len(windows)), key=lambda i: windows[i].samples.size - offsets[i])
     notes: list[str] = []
-    if first == 0 or stop + frame >= hi - step:
-        notes.append("the clip runs to the edge of an occurrence's window: the cue may be longer; try more --length")
+    if first == 0:
+        notes.append(
+            f"what the occurrences share runs back to the start of the window around {windows[first_w].label}: "
+            "it may start further before that time than --slop. If the clip isn't the cue you meant, "
+            "check that time, or give more --slop"
+        )
+    if stop + frame >= hi - step:
+        notes.append(
+            f"the clip runs to the end of the window around {windows[last_w].label}: "
+            "the cue may be longer; give more --length"
+        )
     clip = ref_w[start:stop]
     score = min(best_score(w.samples, clip)[1] for i, w in enumerate(windows) if i != ref)
     at = [w.start + (start + d) / rate for w, d in zip(windows, offsets, strict=True)]
@@ -259,8 +289,8 @@ def check(
     thresh: float = match.DEFAULT_THRESH,
 ) -> Report:
     """Match clip against episodes ({file: samples}). given is (label, file,
-    seconds the clip starts at): each one's scores, then every match nowhere
-    near one."""
+    seconds the clip starts at): each one's scores, then every episode's
+    matches, marking those at a time given."""
     q = clip.size // 4
     found: list[Found] = []
     for label, file, seconds in given:
@@ -273,14 +303,14 @@ def check(
                 score_at(hay, clip[clip.size - q :], k + clip.size - q),
             )
         )
-    unstated: list[tuple[str, match.Match]] = []
+    by_file: dict[str, list[tuple[match.Match, bool]]] = {}
     best_miss = 0.0
     for file, hay in episodes.items():
         matches, miss = match.find_cue(hay, clip, rate, thresh)
         best_miss = max(best_miss, miss)
         expected = [s for _, f, s in given if f == file]
-        unstated += [(file, m) for m in matches if all(abs(m.start - s) > NEAR_S for s in expected)]
-    return Report(found, unstated, best_miss)
+        by_file[file] = [(m, any(abs(m.start - s) <= NEAR_S for s in expected)) for m in matches]
+    return Report(found, by_file, best_miss)
 
 
 def write_wav(path: str, samples: Audio, rate: int = RATE) -> None:
@@ -318,26 +348,86 @@ def windows_for(
     return windows
 
 
-def print_report(report: Report, thresh: float) -> None:
+def print_report(report: Report, thresh: float, given_files: Collection[str]) -> None:
+    """report, for a reader: given_files are the episodes with a time given."""
     print(f"at the times given (whole clip, first 1/4, last 1/4; a match scores {thresh} or more):")
     for f in report.found:
         mark = "" if f.score >= thresh else "  MISSED"
         print(f"  {f.label}: {f.score:.2f}, {f.first_quarter:.2f}, {f.last_quarter:.2f}{mark}")
-    if report.unstated:
-        print("matches at times not given: listen to each, it may be show audio the clip would cut:")
-        for file, m in report.unstated:
-            print(f"  {os.path.basename(file)}@{fmt_time(m.start)}: {m.score:.2f}")
-    else:
-        print("no matches at times not given")
+    print("matches in each episode; * is at no time given: listen to each, it may be show audio the clip would cut")
+    for file, ms in report.by_file.items():
+        name = os.path.basename(file) + ("" if file in given_files else " (no time given)")
+        times = ", ".join(f"{fmt_time(m.start)}{'' if at_given else '*'} {m.score:.2f}" for m, at_given in ms)
+        print(f"  {name}: {len(ms)} match{'' if len(ms) == 1 else 'es'}" + (f": {times}" if times else ""))
     print(f"best score below {thresh} anywhere: {report.best_miss:.2f}")
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def pick_random(episodes: Sequence[Episode], n: int, window_days: int, rng: random.Random) -> list[Episode]:
+    """n episodes at random from those within window_days of the newest,
+    newest first. All of them if there are n or fewer."""
+    if not episodes:
+        return []
+    dates = {e.guid: datetime.datetime.fromisoformat(e.published) for e in episodes}
+    cutoff = max(dates.values()) - datetime.timedelta(days=window_days)
+    pool = [e for e in episodes if dates[e.guid] >= cutoff]
+    picked = rng.sample(pool, min(n, len(pool)))
+    return sorted(picked, key=lambda e: dates[e.guid], reverse=True)
+
+
+def episodes_in(directory: str) -> list[str]:
+    """The audio files in directory, by name."""
+    names = sorted(os.listdir(directory)) if os.path.isdir(directory) else []
+    return [os.path.join(directory, n) for n in names if os.path.splitext(n)[1].lower() in AUDIO_EXTENSIONS]
+
+
+def episode_files(occurrences: Sequence[tuple[str, str, float]], directory: str | None) -> list[str]:
+    """Every episode to match against, once each: those the occurrences name,
+    then those in directory. As absolute paths, so one file is one episode
+    however it was spelled."""
+    files = [f for _, f, _ in occurrences] + (episodes_in(directory) if directory else [])
+    return list(dict.fromkeys(os.path.abspath(f) for f in files))
+
+
+def sample(feed: str, n: int, directory: str, exclude: str | None = None, seed: int | None = None) -> list[str]:
+    """Download n episodes of feed, picked at random from its last year, into
+    directory, and return their paths. Titles matching exclude (a regex,
+    ignoring case) aren't picked.
+
+    The pick is saved as selection.json there, and a later call downloads
+    whatever of it is missing rather than pick again: delete it to re-pick.
+    """
+    os.makedirs(directory, exist_ok=True)
+    selection = os.path.join(directory, SELECTION)
+    if os.path.exists(selection):
+        with open(selection, encoding="utf-8") as f:
+            picked = [Episode(**e) for e in json.load(f)]
+        print(f"using the {len(picked)} episodes picked in {selection}; delete it to pick again")
+    else:
+        print(f"fetching {feed}", flush=True)
+        eps = parse_feed(fetch_feed(feed))
+        if exclude:
+            rx = re.compile(exclude, re.IGNORECASE)
+            eps = [e for e in eps if not rx.search(e.title)]
+        picked = pick_random(eps, n, SAMPLE_WINDOW_DAYS, random.Random(seed))
+        with open(selection, "w", encoding="utf-8") as f:
+            json.dump([dataclasses.asdict(e) for e in picked], f, indent=2)
+    paths: list[str] = []
+    for e in picked:
+        dest = os.path.join(directory, episode_filename(e))
+        if not os.path.exists(dest):
+            print(f"downloading {e.published[:10]} {e.title}", flush=True)
+            download(e.url, dest)
+        paths.append(dest)
+    return paths
+
+
+def parse_args(argv: Sequence[str] | None) -> tuple[argparse.Namespace, list[tuple[str, str, float]]]:
+    """The arguments, and the OCCURRENCEs as (FILE@TIME, absolute path, seconds)."""
     ap = argparse.ArgumentParser(
         prog="matrilysin cue", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("occurrences", nargs="+", metavar="OCCURRENCE", help="FILE@TIME, two or more")
-    ap.add_argument("--length", type=float, required=True, help="about how long the cue runs, in seconds")
+    ap.add_argument("occurrences", nargs="*", metavar="OCCURRENCE", help="FILE@TIME, two or more")
+    ap.add_argument("--length", type=float, help="about how long the cue runs, in seconds; needed with OCCURRENCEs")
     ap.add_argument(
         "--slop",
         type=float,
@@ -357,25 +447,43 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="the shortest clip worth having, in seconds (default: %(default)s)",
     )
     ap.add_argument("-o", "--output", default="cue.wav", help="the WAV to write (default: %(default)s)")
+    ap.add_argument(
+        "--dir",
+        help="a directory of episodes: the clip is checked against every one, timed or not; --feed downloads to it",
+    )
+    ap.add_argument("--feed", help="a podcast feed to download a sample of episodes from, into --dir")
+    ap.add_argument(
+        "--sample", type=int, default=DEFAULT_SAMPLE, help="how many episodes --feed downloads (default: %(default)s)"
+    )
+    ap.add_argument("--exclude", metavar="REGEX", help="don't download episodes whose title matches (ignoring case)")
+    ap.add_argument("--seed", type=int, help="pick the same episodes for the same seed")
     args = ap.parse_args(argv)
 
     occurrences: list[tuple[str, str, float]] = []
     for text in args.occurrences:
         try:
-            occurrences.append((text, *parse_occurrence(text)))
+            path, seconds = parse_occurrence(text)
         except ValueError as err:
             ap.error(str(err))
-    if len(occurrences) < 2:  # noqa: PLR2004 -- one occurrence agrees with itself everywhere
-        ap.error("give two or more occurrences")
-    if not shutil.which("ffmpeg"):
-        sys.exit("ffmpeg is not on PATH: decoding needs it.")
+        occurrences.append((text, os.path.abspath(path), seconds))
+    if args.feed and not args.dir:
+        ap.error("--feed needs --dir, to download to")
+    if not occurrences and not args.feed:
+        ap.error("give two or more OCCURRENCEs, or --feed and --dir to download episodes to find them in")
+    if len(occurrences) == 1:
+        ap.error("give two or more OCCURRENCEs: one agrees with itself everywhere")
+    if occurrences and args.length is None:
+        ap.error("--length is needed with OCCURRENCEs")
+    return args, occurrences
 
+
+def cut_and_check(args: argparse.Namespace, occurrences: Sequence[tuple[str, str, float]]) -> bool:
+    """Find the clip, write it, and report on it. False if it misses a time given."""
     try:
         episodes: dict[str, npt.NDArray[np.int16]] = {}
-        for _, file, _ in occurrences:
-            if file not in episodes:
-                print(f"decoding {file}", flush=True)
-                episodes[file] = audio.decode(file)
+        for file in episode_files(occurrences, args.dir):
+            print(f"decoding {file}", flush=True)
+            episodes[file] = audio.decode(file)
         windows = windows_for(episodes, occurrences, args.length, args.slop)
         clip = find_clip(windows, args.length, thresh=args.thresh, min_length_s=args.min_length)
     except (RuntimeError, CueError) as err:
@@ -388,14 +496,35 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     for note in clip.notes:
         print(f"note: {note}")
-    if len(episodes) == 1:
+    given_files = {f for _, f, _ in occurrences}
+    if len(given_files) == 1:
         print("note: every occurrence is from one episode; the clip may fit only its mastering")
 
     given = [(label, file, at) for (label, file, _), at in zip(occurrences, clip.at, strict=True)]
     report = check(episodes, clip.samples, given, thresh=args.thresh)
-    print_report(report, args.thresh)
+    print_report(report, args.thresh, given_files)
     print(f"to see it: uv run matrilysin plot {occurrences[0][1]} {args.output} --quarters")
-    if any(f.score < args.thresh for f in report.found):
+    return all(f.score >= args.thresh for f in report.found)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args, occurrences = parse_args(argv)
+    if args.feed:
+        try:
+            downloaded = sample(args.feed, args.sample, args.dir, exclude=args.exclude, seed=args.seed)
+        except (OSError, ValueError, DownloadError) as err:
+            sys.exit(f"matrilysin cue: {err}")
+        if not occurrences:
+            print(f"{len(downloaded)} episodes in {args.dir}:")
+            for path in downloaded:
+                print(f"  {path}")
+            print("Listen for the cue in two or more, from different episodes if you can, and note when it")
+            print("starts and about how long it runs. Then, with those times:")
+            print(f"  uv run matrilysin cue EPISODE@M:SS EPISODE@M:SS --length SECONDS --dir {args.dir}")
+            return
+    if not shutil.which("ffmpeg"):
+        sys.exit("ffmpeg is not on PATH: decoding needs it.")
+    if not cut_and_check(args, occurrences):
         sys.exit(1)
 
 

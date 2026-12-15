@@ -4,15 +4,24 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import contextlib
+import datetime
+import io
 import os
+import random
+import shutil
 import tempfile
 import unittest
 import wave
+from unittest import mock
 
 import numpy as np
 
 from matrilysin import cue, match
+from matrilysin.feed import Episode
 from matrilysin.match import RATE
+
+NEWEST = datetime.datetime(2026, 12, 1, tzinfo=datetime.UTC)
 
 CUE_S = 4.0
 LENGTH_S = 4.0
@@ -121,6 +130,21 @@ class FindClipTest(unittest.TestCase):
         ]
         clip = cue.find_clip(windows, 2.0)
         self.assertTrue(any("--length" in n for n in clip.notes), clip.notes)
+        self.assertFalse(any("--slop" in n for n in clip.notes), clip.notes)
+
+    def test_shared_audio_from_the_start_of_the_windows_is_noted_with_its_window(self) -> None:
+        # Each window starts partway through the cue: what they share may start
+        # earlier than any time given less --slop.
+        rng = np.random.default_rng(12)
+        windows = [
+            cue.Window(f"w{i}", np.concatenate((self.cue[round(skip * RATE) :], noise(rng, 3.0, 1000))), 0.0, 0)
+            for i, skip in enumerate((1.0, 1.3, 0.8))
+        ]
+        clip = cue.find_clip(windows, 2.0)
+        start_notes = [n for n in clip.notes if "--slop" in n]
+        self.assertEqual(len(start_notes), 1, clip.notes)
+        self.assertIn("w1", start_notes[0])  # its window starts latest in the cue
+        self.assertFalse(any("--length" in n for n in clip.notes), clip.notes)
 
 
 class CheckTest(unittest.TestCase):
@@ -135,7 +159,7 @@ class CheckTest(unittest.TestCase):
         k = round(70.0 * RATE)
         self.episodes["a.mp3"][k : k + self.clip.size] += noise(rng, 3.0, 2000)
 
-    def test_scores_each_given_time_and_flags_matches_at_others(self) -> None:
+    def test_scores_each_given_time_and_its_quarters(self) -> None:
         given = [("a@10", "a.mp3", 10.0), ("a@70", "a.mp3", 70.0), ("b@20", "b.mp3", 20.0)]
         report = cue.check(self.episodes, self.clip, given)
         found = {f.label: f for f in report.found}
@@ -144,8 +168,121 @@ class CheckTest(unittest.TestCase):
         self.assertLess(found["a@70"].score, 0.8)
         self.assertGreater(found["a@10"].first_quarter, 0.99)
         self.assertGreater(found["a@10"].last_quarter, 0.99)
-        self.assertEqual([(f, round(m.start, 2)) for f, m in report.unstated], [("b.mp3", 40.0)])
         self.assertGreater(report.best_miss, 0.3)
+
+    def test_lists_each_episodes_matches_marking_those_at_times_given(self) -> None:
+        # c.mp3 has no time given: an episode added to check the clip on.
+        rng = np.random.default_rng(13)
+        self.episodes["c.mp3"] = noise(rng, 60, 1000)
+        self.episodes["c.mp3"][5 * RATE : 5 * RATE + self.clip.size] = self.clip
+        given = [("a@10", "a.mp3", 10.0), ("b@20", "b.mp3", 20.0)]
+        report = cue.check(self.episodes, self.clip, given)
+        got = {f: [(round(m.start, 2), at_given) for m, at_given in ms] for f, ms in report.by_file.items()}
+        self.assertEqual(
+            got, {"a.mp3": [(10.0, True)], "b.mp3": [(20.0, True), (40.0, False)], "c.mp3": [(5.0, False)]}
+        )
+
+
+class PrintReportTest(unittest.TestCase):
+    def test_says_which_episodes_had_no_time_given(self) -> None:
+        m = match.Match(5.0, 8.0, 0.97)
+        report = cue.Report([cue.Found("a.mp3@0:10", 0.99, 0.99, 0.99)], {"a.mp3": [], "c.mp3": [(m, False)]}, 0.1)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cue.print_report(report, 0.8, given_files={"a.mp3"})
+        text = out.getvalue()
+        self.assertRegex(text, r"a\.mp3: 0 matches")
+        self.assertRegex(text, r"c\.mp3 \(no time given\): 1 match: 0:05\.00\* 0\.97")
+
+
+class PickRandomTest(unittest.TestCase):
+    def setUp(self) -> None:
+        # Newest first, as parse_feed gives them: one a week for two years.
+        self.eps = [
+            Episode(f"g{i}", f"ep {i}", (NEWEST - datetime.timedelta(weeks=i)).isoformat(), f"https://x/{i}.mp3")
+            for i in range(104)
+        ]
+
+    def test_picks_n_distinct_episodes_within_the_window_of_the_newest(self) -> None:
+        picked = cue.pick_random(self.eps, 5, 365, random.Random(1))
+        self.assertEqual(len({e.guid for e in picked}), 5)
+        for e in picked:
+            self.assertGreaterEqual(datetime.datetime.fromisoformat(e.published), NEWEST - datetime.timedelta(days=365))
+
+    def test_the_same_seed_picks_the_same_episodes_newest_first(self) -> None:
+        a = cue.pick_random(self.eps, 5, 365, random.Random(2))
+        self.assertEqual(a, cue.pick_random(self.eps, 5, 365, random.Random(2)))
+        self.assertEqual(a, sorted(a, key=lambda e: e.published, reverse=True))
+
+    def test_takes_them_all_when_there_are_too_few(self) -> None:
+        self.assertEqual(len(cue.pick_random(self.eps[:3], 5, 365, random.Random(1))), 3)
+
+
+class SampleTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir)
+        self.eps = [
+            Episode(f"g{i}", t, (NEWEST - datetime.timedelta(weeks=i)).isoformat(), f"https://x/{i}.mp3")
+            for i, t in enumerate(("One", "Best of: two", "Three", "Four"))
+        ]
+
+        def fake_download(url: str, dest: str) -> None:
+            with open(dest, "wb") as f:
+                f.write(url.encode())
+
+        self.fetch = mock.patch.object(cue, "fetch_feed", return_value=b"<rss/>").start()
+        mock.patch.object(cue, "parse_feed", return_value=self.eps).start()
+        self.download = mock.patch.object(cue, "download", side_effect=fake_download).start()
+        self.addCleanup(mock.patch.stopall)
+
+    def test_downloads_a_pick_less_excluded_titles_and_saves_it(self) -> None:
+        paths = cue.sample("https://feed", 3, self.dir, exclude="best of", seed=1)
+        self.assertEqual(len(paths), 3)
+        self.assertEqual(self.download.call_count, 3)
+        self.assertNotIn("best-of", " ".join(paths))
+        self.assertEqual(sorted(paths), sorted(cue.episodes_in(self.dir)))
+        self.assertTrue(os.path.exists(os.path.join(self.dir, "selection.json")))
+
+    def test_a_second_run_reuses_the_pick_and_the_downloads(self) -> None:
+        first = cue.sample("https://feed", 2, self.dir, seed=1)
+        self.fetch.reset_mock()
+        self.download.reset_mock()
+        self.assertEqual(cue.sample("https://feed", 2, self.dir, seed=99), first)
+        self.fetch.assert_not_called()
+        self.download.assert_not_called()
+
+
+class EpisodeFilesTest(unittest.TestCase):
+    def test_a_file_given_and_in_dir_is_one_episode_however_it_is_spelled(self) -> None:
+        with tempfile.TemporaryDirectory() as d:
+            for name in ("a.mp3", "b.mp3", "notes.txt"):
+                open(os.path.join(d, name), "w").close()
+            spelled = d.replace(os.sep, "/") + "/./a.mp3"
+            files = cue.episode_files([("x", spelled, 1.0), ("y", spelled, 9.0)], d)
+            self.assertEqual(files, [os.path.abspath(os.path.join(d, n)) for n in ("a.mp3", "b.mp3")])
+
+
+class MainTest(unittest.TestCase):
+    def test_with_a_feed_and_no_times_it_downloads_and_says_what_next(self) -> None:
+        with (
+            mock.patch.object(cue, "sample", return_value=["d/2026-01-01-one-abcd1234.mp3"]) as sample,
+            contextlib.redirect_stdout(io.StringIO()) as out,
+        ):
+            cue.main(["--feed", "https://feed", "--sample", "4", "--dir", "d", "--length", "5"])
+        sample.assert_called_once_with("https://feed", 4, "d", exclude=None, seed=None)
+        self.assertIn("d/2026-01-01-one-abcd1234.mp3", out.getvalue())
+        self.assertIn("@", out.getvalue())  # how to give the times next
+
+    def test_with_no_times_and_no_feed_it_is_a_usage_error(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_:
+            cue.main(["--length", "5"])
+        self.assertEqual(exit_.exception.code, 2)
+
+    def test_sample_needs_a_dir(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exit_:
+            cue.main(["--feed", "https://feed", "--sample", "4", "--length", "5"])
+        self.assertEqual(exit_.exception.code, 2)
 
 
 class WriteWavTest(unittest.TestCase):
