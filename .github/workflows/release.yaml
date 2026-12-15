@@ -1,0 +1,49 @@
+name: Release
+
+# Pushing a tag vX.Y.Z, where X.Y.Z is pyproject.toml's version, publishes a
+# GitHub release of that commit once CI passes on it. Its assets:
+#
+#   matrilysin-X.Y.Z-py3-none-any.whl   the package
+#   matrilysin-X.Y.Z.tar.gz             its source
+#   requirements.txt                    the runtime dependencies uv.lock pins,
+#                                       with hashes, for --require-hashes
+#   SHA256SUMS                          of the three above
+#
+# README.md's "Releasing" and "Deploying from a release" say how to cut one and
+# install one.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yaml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to create the release; nothing else here gets it
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Check the tag is pyproject.toml's version
+        run: |
+          version="$(uv version --short)"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::tag $GITHUB_REF_NAME is not v$version, pyproject.toml's version"
+            exit 1
+          fi
+      - name: Build
+        run: |
+          uv build --out-dir dist
+          uv export --locked --no-dev --no-emit-project --format requirements.txt --output-file dist/requirements.txt
+          cd dist && sha256sum -- * > SHA256SUMS && cat SHA256SUMS
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --generate-notes

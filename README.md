@@ -94,15 +94,15 @@ nothing else shares its origin.
 
 **Run it as its own user, with systemd's sandboxing.** ffmpeg parses hostile
 files, so keep it patched, and give the fetcher write access to its two
-directories and nothing else. A starting point, with the repository at
-`/opt/matrilysin` after `uv sync`:
+directories and nothing else. A starting point, with a release installed at
+`/opt/matrilysin/venv` (see below), or a checkout's `.venv` after `uv sync`:
 
 ```ini
 # matrilysin-fetch.service
 [Service]
 Type=oneshot
 User=matrilysin
-ExecStart=/opt/matrilysin/.venv/bin/matrilysin fetch \
+ExecStart=/opt/matrilysin/venv/bin/matrilysin fetch \
     --workdir /var/lib/matrilysin --out /srv/feeds \
     --base-url https://feeds.example/
 ProtectSystem=strict
@@ -120,6 +120,45 @@ WantedBy=timers.target
 
 Run `matrilysin fetch --self-test` with the same paths after installing or
 upgrading ffmpeg. Logs are JSON, one line each, in the journal.
+
+## Deploying from a release
+
+Each [release](https://github.com/mjec/matrilysin/releases) has the wheel,
+`requirements.txt` (the runtime dependencies `uv.lock` pins, with their hashes)
+and `SHA256SUMS`. To install one, with uv and Python 3.11 or later on the host:
+
+```sh
+tag=v0.1.0   # or the latest:
+# tag=$(curl -fsSL https://api.github.com/repos/mjec/matrilysin/releases/latest | jq -r .tag_name)
+base=https://github.com/mjec/matrilysin/releases/download/$tag
+dir=$(mktemp -d) && cd "$dir"
+curl -fsSL -O "$base/SHA256SUMS" -O "$base/requirements.txt" -O "$base/matrilysin-${tag#v}-py3-none-any.whl"
+sha256sum --check --ignore-missing SHA256SUMS
+uv venv /opt/matrilysin/venv-$tag
+uv pip install --python /opt/matrilysin/venv-$tag --require-hashes -r requirements.txt
+uv pip install --python /opt/matrilysin/venv-$tag --no-deps matrilysin-${tag#v}-py3-none-any.whl
+ln -sfn venv-$tag /opt/matrilysin/venv   # switch over; the old one stays to roll back to
+```
+
+`SHA256SUMS` comes from the same release as the files it checks, so it catches
+a corrupt download, not a tampered release: that rests on GitHub and on who can
+push tags here.
+
+## Releasing
+
+A tag `vX.Y.Z` on main, where `X.Y.Z` is `pyproject.toml`'s version, publishes
+a release once CI passes on that commit (`.github/workflows/release.yaml`):
+
+```sh
+uv version --bump minor   # or patch, major; updates pyproject.toml and uv.lock
+git commit -am "Release $(uv version --short)"
+git tag -a "v$(uv version --short)" -m "v$(uv version --short)"
+git push origin main "v$(uv version --short)"
+```
+
+A tag that doesn't match the version fails the release, and nothing is
+published. To redo a failed one, delete the tag here and on GitHub, fix, and
+tag again.
 
 ## Tests
 
