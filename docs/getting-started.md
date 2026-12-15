@@ -8,8 +8,9 @@ From nothing to a show's ad-free feed.
 - `ffmpeg` and `ffprobe` on PATH, which ship together.
 
 From a checkout, `uv sync` installs the `matrilysin` command into `.venv`. Run
-it as `uv run matrilysin ...` from the repository root. A host running fetch
-installs a release instead: see [Releasing and deploying](releasing-and-deploying.md).
+it as `uv run matrilysin ...` from the repository root.
+
+Alternatively you can run [a release](https://github.com/mjec/matrilysin/releases).
 
 ## The commands
 
@@ -47,7 +48,3 @@ uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://fe
    edges.
 5. **Let fetch have it.** Add the show and its clips to the `config.toml` in
    fetch's `--workdir`. The next pass picks the show up.
-
-A cut that takes show audio is the one thing that mustn't happen. When in
-doubt, leave the break in: a missed ad costs thirty seconds, and a cut
-sentence makes the episode wrong.

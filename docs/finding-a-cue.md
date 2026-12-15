@@ -8,11 +8,8 @@ release: drop the `uv run`).
 
 ## 1. Download a sample
 
-```sh
-uv run matrilysin cue --feed https://example.com/show.rss --dir ~/cues/example-show --sample 5
-```
-
-```text
+```console
+$ uv run matrilysin cue --feed https://example.com/show.rss --dir ~/cues/example-show --sample 5
 fetching https://example.com/show.rss
 downloading 2026-12-08 Episode 212: ...
 ...
@@ -22,6 +19,7 @@ downloading 2026-12-08 Episode 212: ...
 Listen for the cue in two or more, from different episodes if you can, and note when it
 starts and about how long it runs. Then, with those times:
   uv run matrilysin cue EPISODE@M:SS EPISODE@M:SS --length SECONDS --dir /home/you/cues/example-show
+$ 
 ```
 
 The five are picked at random from the feed's last year, so you test the clip
@@ -48,7 +46,7 @@ Pick occurrences from different episodes where you can.
 ## 3. Cut the clip
 
 ```sh
-cd ~/cues/example-show
+cd ~/cues/example-show && \
 uv run matrilysin cue \
     2026-12-08-episode-212-3f1a9c2e.mp3@14:02 \
     2026-09-30-episode-201-9b0c11d4.mp3@22:47 \

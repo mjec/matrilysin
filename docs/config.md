@@ -62,7 +62,7 @@ Three tables, and nothing else:
 A file with no shows is valid, and does nothing. An unknown table or key is an
 error, naming where it is, rather than ignored.
 
-## A show
+## A show (`[show.example-show-name]`)
 
 | Setting     | Default  | Meaning                                                                                                    |
 | ----------- | -------- | ---------------------------------------------------------------------------------------------------------- |
@@ -99,7 +99,7 @@ docstring of [`plan.py`](../src/matrilysin/plan.py).
 | `merge_gap`     | 5       | Seconds. Mid-roll matches closer than this are one bumper. Must be under `min_gap`.                                                                                   |
 | `exclude`       | none    | A regular expression, matched anywhere in an episode's title, ignoring case. `trial` and `fetch` skip episodes it matches, such as reruns with older bumpers.         |
 
-## trial and fetch
+## `trial` and `fetch`
 
 These can go in `[defaults]` or in a show.
 
@@ -112,7 +112,9 @@ These can go in `[defaults]` or in a show.
 `fetch` looks at each episode once. Changing `exclude` or `start` later neither
 pulls in old episodes nor removes served ones.
 
-## [fetch]
+## Fetch limits
+
+These go in `[fetch]` and apply globally.
 
 Limits on each episode, in the units people think in. Each must be above 0.
 
