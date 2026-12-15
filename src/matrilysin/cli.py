@@ -6,6 +6,7 @@ Commands:
   fetch   cut each show's new episodes and write the feeds to serve
   trial   try the cuts on a sample of each show's episodes, and review them
   plot    plot cue match scores against time for one episode
+  cue     cut a cue clip from a few times the cue is heard
 
 Run matrilysin COMMAND --help for each command's options.
 """
@@ -13,9 +14,14 @@ Run matrilysin COMMAND --help for each command's options.
 import sys
 from collections.abc import Callable, Sequence
 
-from matrilysin import fetch, plot, trial
+from matrilysin import cue, fetch, plot, trial
 
-COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {"fetch": fetch.main, "trial": trial.main, "plot": plot.main}
+COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {
+    "fetch": fetch.main,
+    "trial": trial.main,
+    "plot": plot.main,
+    "cue": cue.main,
+}
 
 
 def main(argv: Sequence[str] | None = None) -> None:

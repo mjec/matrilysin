@@ -15,14 +15,17 @@ recognition or language model is involved, and ads without cues stay in.
   feed, matches its cue clips, cuts, and walks you through checking each cut.
 - `matrilysin plot`: cue match score against time for one episode, as an
   interactive HTML page, for choosing and trimming cue clips.
+- `matrilysin cue`: cut a cue clip from a few times you heard the cue, given
+  roughly, and report everywhere else the clip matches.
 
-All three need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (fetch also
+All four need [uv](https://docs.astral.sh/uv/) and `ffmpeg` (fetch also
 `ffprobe`, which comes with it). Run them from the repository root:
 
 ```sh
 uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://feeds.example/
 uv run matrilysin trial --workdir ~/cue-trial
 uv run matrilysin plot episode.mp3 cues/begin.wav cues/end.wav --quarters
+uv run matrilysin cue ep1.mp3@12:34 ep1.mp3@45:10 ep2.mp3@3:02 --length 6 -o cues/begin.wav
 ```
 
 ## Deploying fetch

@@ -45,6 +45,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
   `plot.js` (package data) into the HTML as-is, so there is no JS build: types
   live in JSDoc and `tsc` only checks (`noEmit`). Don't convert it to `.ts`
   without deciding on a build step first.
+- `cue.py`: `matrilysin cue`, cutting a cue clip from rough times it was heard:
+  lining the occurrences up, keeping what they share, and checking the clip.
 
 `tests/` has one test file per module: stdlib `unittest` for Python, and
 `node --test` for the JS. `test_plot_js.py` runs the JS tests from unittest,
