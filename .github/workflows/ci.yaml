@@ -59,6 +59,30 @@ jobs:
       - name: Smoke tests
         run: uv run python -m unittest discover -s smoke -t . -v
 
+  # The fetcher deploys to Alpine, with apk's ffmpeg and uv, and uv's Python:
+  # musl numpy and scipy wheels, and a different ffmpeg build. Lint and type
+  # checks don't depend on the platform, so only the tests run here.
+  alpine:
+    runs-on: ubuntu-latest
+    container: alpine:3.24
+    env:
+      UV_MANAGED_PYTHON: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # apk's uv, not setup-uv's: the one the deploy uses, which may lag CI's.
+      - name: Install ffmpeg and uv
+        run: apk add --no-cache ffmpeg uv
+      - run: ffmpeg -version | head -1
+      - run: uv --version
+      - run: uv sync --locked --python 3.14
+      # No Node here: test_plot_js.py skips, and the js job covers it.
+      - name: Tests
+        run: uv run python -m unittest discover -s tests -v
+      - name: Smoke tests
+        run: uv run python -m unittest discover -s smoke -t . -v
+
   js:
     runs-on: ubuntu-latest
     steps:
