@@ -18,7 +18,8 @@ git push origin main "v$v"
 The workflow then:
 
 1. runs the whole CI suite (Python on 3.12 and 3.14, the ffmpeg smoke tests,
-   and the JS) on the tagged commit;
+   the JS, and on Alpine the tests, smoke tests and an install as below) on
+   the tagged commit;
 2. checks the tag is `v` + `pyproject.toml`'s version, and stops if not;
 3. builds the wheel and sdist, exports `requirements.txt` from `uv.lock` with
    hashes, and writes `SHA256SUMS`;

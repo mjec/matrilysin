@@ -82,6 +82,23 @@ jobs:
         run: uv run python -m unittest discover -s tests -v
       - name: Smoke tests
         run: uv run python -m unittest discover -s smoke -t . -v
+      # Install a release as docs/releasing-and-deploying.md has a host do, from
+      # artefacts built as release.yaml builds them: uv sync above uses uv.lock,
+      # and wouldn't notice an export the host can't install from.
+      - name: Build a release
+        run: |
+          uv build --out-dir dist
+          uv export --locked --no-dev --no-emit-project --format requirements.txt --output-file dist/requirements.txt
+      - name: Install it as a host does
+        run: |
+          uv venv --python 3.14 /opt/matrilysin
+          uv pip install --python /opt/matrilysin --require-hashes -r dist/requirements.txt
+          uv pip install --python /opt/matrilysin --no-deps dist/*.whl
+      - name: Self-test the install
+        run: |
+          mkdir -p /tmp/work /tmp/out
+          touch /tmp/work/config.toml
+          /opt/matrilysin/bin/matrilysin fetch --self-test --workdir /tmp/work --out /tmp/out --base-url https://feeds.example/
 
   js:
     runs-on: ubuntu-latest
