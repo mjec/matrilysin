@@ -69,10 +69,17 @@ GitHub, and on who can push tags.
   should be able to write the work directory, as `state.json` is trusted.
 - Keep ffmpeg patched, and run `matrilysin fetch --self-test` after upgrading
   it, or Python.
+- Keep Python patched too, for its Expat. A uv-managed Python carries its own,
+  which the system's package manager never updates: only a newer Python, in a
+  new venv, does.
 - Limit fetch's outbound network if the host can reach anything private (see
   below).
 - Keep credentials out of feed URLs, or keep fetch's logs private: errors can
   include URLs.
+- `--base-url` may hold a secret path prefix, to keep what's served private.
+  fetch never logs it, but writes it into every `feed.xml`, and the web
+  server's access logs and podcast apps will hold it, as they would a query
+  key.
 - Run one fetch at a time: fetch has no lock of its own.
 
 ### Serving `--out`
