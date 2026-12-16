@@ -38,13 +38,15 @@ base=https://github.com/mjec/matrilysin/releases/download/$tag
 dir=$(mktemp -d) && cd "$dir"
 curl -fsSL -O "$base/SHA256SUMS" -O "$base/requirements.txt" -O "$base/matrilysin-${tag#v}-py3-none-any.whl"
 sha256sum --check --ignore-missing SHA256SUMS
-uv venv /opt/matrilysin/venv-$tag
+uv venv --python 3.14 /opt/matrilysin/venv-$tag
 uv pip install --python /opt/matrilysin/venv-$tag --require-hashes -r requirements.txt
 uv pip install --python /opt/matrilysin/venv-$tag --no-deps matrilysin-${tag#v}-py3-none-any.whl
 /opt/matrilysin/venv-$tag/bin/matrilysin fetch --self-test --workdir /var/lib/matrilysin --out /srv/feeds --base-url https://feeds.example/
 ln -sfn venv-$tag /opt/matrilysin/venv
 ```
 
+- `--python 3.14` names the Python CI tests on Alpine. Left out, `uv venv`
+  takes whatever Python uv finds or downloads first.
 - `--require-hashes` installs exactly the dependencies CI tested, byte for
   byte.
 - `--no-deps` on the wheel stops pip resolving anything else.
