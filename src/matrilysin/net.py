@@ -57,8 +57,12 @@ def fetch_feed(url: str) -> bytes:
     """The feed at url: config.toml's, so any scheme urllib takes. One byte over
     MAX_FEED_BYTES, at most, which is enough for parse_feed to refuse it."""
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-    with OPENER.open(req, timeout=FEED_TIMEOUT_S) as r:
-        return r.read(MAX_FEED_BYTES + 1)
+    try:
+        with OPENER.open(req, timeout=FEED_TIMEOUT_S) as r:
+            return r.read(MAX_FEED_BYTES + 1)
+    except urllib.error.HTTPError as err:
+        err.close()  # it holds the response open, and the caller may keep it
+        raise
 
 
 class DownloadError(Exception):
@@ -93,6 +97,8 @@ def download(
         with OPENER.open(req, timeout=SOCKET_TIMEOUT_S) as r, open(part, "wb") as f:
             copy_capped(r, f, max_bytes, deadline_s)
     except (OSError, http.client.HTTPException, ValueError, DownloadError) as err:
+        if isinstance(err, urllib.error.HTTPError):
+            err.close()  # it holds the response open, and stays as __cause__
         with contextlib.suppress(FileNotFoundError):
             os.remove(part)
         if isinstance(err, DownloadError):

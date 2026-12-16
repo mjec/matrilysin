@@ -5,6 +5,8 @@ Run from the repository root:
     uv run python -m unittest discover -s tests -v
 """
 
+import contextlib
+import gc
 import http.client
 import http.server
 import importlib.metadata
@@ -13,6 +15,9 @@ import os
 import tempfile
 import threading
 import unittest
+import urllib.error
+import warnings
+from collections.abc import Generator
 from unittest import mock
 
 from matrilysin import net
@@ -59,12 +64,27 @@ class RedirectTest(unittest.TestCase):
         with open(self.dest, "rb") as f:
             self.assertEqual(f.read(), b"ok")
 
+    @contextlib.contextmanager
+    def closes_what_it_opens(self) -> Generator[None]:
+        """A refused redirect's HTTPError holds the response open: Python 3.14
+        warns if it's left for the garbage collector to close."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always", ResourceWarning)
+            yield
+            gc.collect()
+        self.assertEqual([str(w.message) for w in caught], [])
+
     def test_refuses_a_redirect_to_any_other_scheme(self) -> None:
         # urllib refuses file:// itself, but follows a redirect to ftp:// too.
-        for scheme in ("ftp", "file"):
-            with self.subTest(scheme), self.assertRaisesRegex(net.DownloadError, "302.*(refused|not allowed)"):
-                net.download(f"{self.base}/to-{scheme}", self.dest)
+        with self.closes_what_it_opens():
+            for scheme in ("ftp", "file"):
+                with self.subTest(scheme), self.assertRaisesRegex(net.DownloadError, "302.*(refused|not allowed)"):
+                    net.download(f"{self.base}/to-{scheme}", self.dest)
         self.assertEqual(os.listdir(self.dir), [])
+
+    def test_a_refused_feed_raises_its_http_error_closed(self) -> None:
+        with self.closes_what_it_opens(), self.assertRaisesRegex(urllib.error.HTTPError, "refused"):
+            net.fetch_feed(f"{self.base}/to-ftp")
 
 
 class FakeResponse:
