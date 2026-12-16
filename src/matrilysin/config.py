@@ -1,6 +1,7 @@
-"""config.toml: the shows, each naming its feed, its cue clips and the settings
-for matching them and planning cuts; [defaults] for the settings they share;
-and [fetch] for the fetcher's limits. See CONFIG_TOML_EXAMPLE."""
+"""config.toml: the shows, each naming its feed (or a directory of its audio
+files), its cue clips and the settings for matching them and planning cuts;
+[defaults] for the settings they share; and [fetch] for the fetcher's limits.
+See CONFIG_TOML_EXAMPLE."""
 
 import dataclasses
 import os
@@ -22,7 +23,7 @@ DEFAULT_EPISODES = 5
 DEFAULT_START = 3
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break", "tail": "max_tail"}
-# What [defaults] may set: everything but a show's feed and cue clips.
+# What [defaults] may set: everything but a show's feed or dir and cue clips.
 SHARED_KEYS = {
     "exclude",
     "thresh",
@@ -35,7 +36,8 @@ SHARED_KEYS = {
     "start",
     *LIMIT_FOR.values(),
 }
-SHOW_KEYS = {"feed", *CUE_KINDS, *SHARED_KEYS}
+SOURCE_KEYS = ("feed", "dir")  # a show has one: where its episodes come from
+SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS}
 TABLES = ("defaults", "fetch", "shows")
 # [fetch]'s keys, in the units people think in, and what each is in Limits.
 FETCH_KEYS = {
@@ -46,7 +48,7 @@ FETCH_KEYS = {
 
 CONFIG_TOML_EXAMPLE = """\
 # Settings every show shares unless it sets its own: any show setting but its
-# feed and cue clips.
+# feed or dir and cue clips.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -74,7 +76,7 @@ CONFIG_TOML_EXAMPLE = """\
 # max_tail without a tail clip lets a break still open at the end run to the
 # end of the file.
 [shows.money-stuff]
-feed = "https://example.com/feed.rss"
+feed = "https://example.com/feed.rss"  # or dir = "inbox/money-stuff": its audio files
 head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
 max_head = 180
 begin = "cues/money-stuff-begin.wav"  # mid-roll: begin cue to end cue
@@ -88,7 +90,7 @@ max_tail = 240
 @dataclasses.dataclass(frozen=True)
 class Show:
     name: str
-    feed: str
+    feed: str | None  # the feed's URL, or None for a dir show
     cues: dict[str, str]  # kind -> absolute path, for the kinds configured
     max_head: int | None
     max_break: int | None
@@ -102,6 +104,7 @@ class Show:
     keep: int | None = None  # fetch serves the newest keep episodes; None keeps all
     start: int = DEFAULT_START  # how many episodes fetch cuts on a show's first run
     merge_gap: float = MERGE_GAP  # matches closer than this are one bumper
+    dir: str | None = None  # absolute: the directory of audio files a show has in place of a feed
 
 
 @dataclasses.dataclass(frozen=True)
@@ -189,8 +192,14 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", name):
         raise ValueError(f"{path}: show name {name!r} must be letters, digits, - and _ (it becomes a directory name)")
     t = {**defaults, **table(value, where, SHOW_KEYS)}
-    if "feed" not in t:
-        raise ValueError(f"{where} is missing required key 'feed'")
+    sources = [k for k in SOURCE_KEYS if k in t]
+    if not sources:
+        raise ValueError(f"{where} is missing required key 'feed' or 'dir'")
+    if len(sources) > 1:
+        raise ValueError(f"{where} takes either 'feed' or 'dir', not both")
+    for k in sources:
+        if not isinstance(t[k], str):
+            raise ValueError(f"{where}: {k} {t[k]!r} must be a string")
     kinds = [k for k in CUE_KINDS if k in t]
     if not kinds:
         raise ValueError(f"{where} needs at least one cue: {', '.join(CUE_KINDS)}")
@@ -199,12 +208,18 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
     for k in kinds:
         if LIMIT_FOR[k] not in t:
             raise ValueError(f"{where}: {k!r} needs {LIMIT_FOR[k]!r}")
-    return Show(name=name, feed=t["feed"], cues={k: os.path.join(base, t[k]) for k in kinds}, **settings(t, where))
+    return Show(
+        name=name,
+        feed=t.get("feed"),
+        dir=os.path.join(base, t["dir"]) if "dir" in t else None,
+        cues={k: os.path.join(base, t[k]) for k in kinds},
+        **settings(t, where),
+    )
 
 
 def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
     """The shared settings in t, checked, with defaults for the rest: Show's
-    fields but name, feed and cues."""
+    fields but name, feed, dir and cues."""
     thresh = float(t.get("thresh", DEFAULT_THRESH))
     rescue_thresh = float(t.get("rescue_thresh", DEFAULT_RESCUE_THRESH))
     for key, value in (("thresh", thresh), ("rescue_thresh", rescue_thresh)):

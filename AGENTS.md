@@ -22,7 +22,7 @@ a default or the example drifts from `config.py`.
 
 ## Layout
 
-The package is `src/matrilysin/`, built with uv_build. The first seven modules
+The package is `src/matrilysin/`, built with uv_build. The first eight modules
 are shared by the subcommands; the rest are the command and the subcommands.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
@@ -31,6 +31,9 @@ are shared by the subcommands; the rest are the command and the subcommands.
 - `feed.py`: parsing a podcast feed into episodes.
 - `net.py`: fetching a feed and downloading an episode, as untrusted input:
   http or https only, redirects included, with a size cap and a deadline.
+- `local.py`: a show's episodes from a directory of audio files in place of a
+  feed (config.toml's `dir`), copying one in, and a feed made for them for
+  fetch to rewrite.
 - `audio.py`: the ffprobe and ffmpeg calls, to check a file is an episode's
   audio, to decode, and to stream-copy cuts.
 - `breaks.py`: one episode's breaks: decode the cue clips once, then match

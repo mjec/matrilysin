@@ -1,6 +1,7 @@
 """Smoke tests for matrilysin fetch against a real ffmpeg: its self-test, and
 one pass over a generated episode from a file:// feed, its audio served over
-http from 127.0.0.1 (fetch refuses other enclosure schemes). Like test_audio, these
+http from 127.0.0.1 (fetch refuses other enclosure schemes), and one from a
+dir show's directory. Like test_audio, these
 fail without ffmpeg, and make their audio with ffmpeg's lavfi source.
 
 Run from the repository root:
@@ -64,9 +65,8 @@ class FetchSmokeTest(unittest.TestCase):
         self.assertTrue(passed, logs)
         self.assertEqual([x["check"] for x in logs], ["ffmpeg", "expat", "shows", "out"])
 
-    def test_a_tail_is_cut_from_a_generated_episode(self) -> None:
-        # 60 s of show, the tail cue, then 20 s of post-roll.
-        episode = os.path.join(self.upstream, "ep1.mp3")
+    def make_episode(self, episode: str) -> None:
+        """60 s of show, the tail cue, then 20 s of post-roll."""
         audio.ffmpeg(
             *("-f", "lavfi", "-i", "sine=frequency=330:duration=60:sample_rate=44100"),
             *("-i", self.cue),
@@ -75,6 +75,9 @@ class FetchSmokeTest(unittest.TestCase):
             *("-c:a", "libmp3lame", "-b:a", "64k", episode),
             context="episode",
         )
+
+    def test_a_tail_is_cut_from_a_generated_episode(self) -> None:
+        self.make_episode(os.path.join(self.upstream, "ep1.mp3"))
         with open(os.path.join(self.upstream, "feed.xml"), "w") as f:
             f.write(
                 '<?xml version="1.0"?><rss version="2.0"><channel><title>T</title>'
@@ -82,6 +85,20 @@ class FetchSmokeTest(unittest.TestCase):
                 f'<enclosure url="{self.upstream_url}/ep1.mp3" length="1" type="audio/mpeg"/></item>'
                 "</channel></rss>"
             )
+        self.assert_served_cut_at_the_cue()
+
+    def test_a_tail_is_cut_from_a_generated_episode_in_a_dir(self) -> None:
+        episode = os.path.join(self.upstream, "One.mp3")
+        self.make_episode(episode)
+        os.utime(episode, (0, 0))  # long settled
+        with open(os.path.join(self.workdir, "config.toml"), "w") as f:
+            f.write(f'[shows.t]\ndir = "{pathlib.Path(self.upstream).as_posix()}"\n')
+            f.write('tail = "cues/tail.wav"\nmax_tail = 30\n')
+        self.assert_served_cut_at_the_cue()
+        self.assertTrue(os.path.exists(episode))
+
+    def assert_served_cut_at_the_cue(self) -> None:
+        """Run fetch, and check its one episode is served cut at the tail."""
         with contextlib.redirect_stdout(io.StringIO()):
             fetch.main(["--workdir", self.workdir, "--out", self.out, "--base-url", "https://ours.example/"])
 

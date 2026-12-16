@@ -115,8 +115,27 @@ class LoadConfigTest(unittest.TestCase):
 
     def test_missing_feed_names_the_show(self) -> None:
         _, p = self.write('[shows.bb]\ntail = "t.wav"\nmax_tail = 1\n')
-        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'feed'"):
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*'feed' or 'dir'"):
             config.load_config(p)
+
+    def test_a_dir_in_place_of_a_feed_resolves_against_the_workdir(self) -> None:
+        d, p = self.write('[shows.bb]\ndir = "inbox/bb"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = config.load_config(p).shows["bb"]
+        self.assertEqual((s.feed, s.dir), (None, os.path.join(d, "inbox/bb")))
+        _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        self.assertEqual(config.load_config(p).shows["bb"].dir, None)
+
+    def test_a_feed_and_a_dir_are_one_too_many(self) -> None:
+        _, p = self.write('[shows.bb]\nfeed = "f"\ndir = "d"\ntail = "t.wav"\nmax_tail = 1\n')
+        with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*either 'feed' or 'dir', not both"):
+            config.load_config(p)
+
+    def test_feed_and_dir_must_be_strings(self) -> None:
+        for key in ("feed", "dir"):
+            with self.subTest(key=key):
+                _, p = self.write(f'[shows.bb]\n{key} = 3\ntail = "t.wav"\nmax_tail = 1\n')
+                with self.assertRaisesRegex(ValueError, rf"\[shows\.bb\].*{key} 3 must be a string"):
+                    config.load_config(p)
 
     def test_thresholds_must_be_between_zero_and_one(self) -> None:
         _, p = self.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nrescue_thresh = 1.5\n')

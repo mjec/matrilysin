@@ -11,7 +11,7 @@ the show with yours.
 
 ```toml
 # Settings every show shares unless it sets its own: any show setting but its
-# feed and cue clips.
+# feed or dir and cue clips.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -39,7 +39,7 @@ the show with yours.
 # max_tail without a tail clip lets a break still open at the end run to the
 # end of the file.
 [shows.money-stuff]
-feed = "https://example.com/feed.rss"
+feed = "https://example.com/feed.rss"  # or dir = "inbox/money-stuff": its audio files
 head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
 max_head = 180
 begin = "cues/money-stuff-begin.wav"  # mid-roll: begin cue to end cue
@@ -56,7 +56,7 @@ Three tables, and nothing else:
 - `[shows.NAME]`: one per show. NAME becomes a directory name, so it's
   letters, digits, `-` and `_`, starting with a letter or digit.
 - `[defaults]`: settings every show shares unless it sets its own. It can hold
-  any show setting except `feed` and the cue clips.
+  any show setting except `feed`, `dir` and the cue clips.
 - `[fetch]`: limits on what `fetch` will download and cut.
 
 A file with no shows is valid, and does nothing. An unknown table or key is an
@@ -64,17 +64,18 @@ error, naming where it is, rather than ignored.
 
 ## A show (`[show.example-show-name]`)
 
-| Setting     | Default  | Meaning                                                                                                    |
-| ----------- | -------- | ---------------------------------------------------------------------------------------------------------- |
-| `feed`      | required | The show's RSS feed URL, http or https.                                                                    |
-| `head`      | none     | Pre-roll cue: cut from the start of the file to the end of the first head match.                           |
-| `begin`     | none     | Mid-roll cue that opens a break: cut from it to the next end cue.                                          |
-| `end`       | none     | Mid-roll cue that closes a break.                                                                          |
-| `bumper`    | none     | Mid-roll cue that both opens and closes breaks, for shows whose breaks open and close with the same sting. |
-| `tail`      | none     | Post-roll cue: cut from the start of the tail match to the end of the file.                                |
-| `max_head`  | none     | Longest head cut, in seconds. Required with `head`.                                                        |
-| `max_break` | none     | Longest mid-roll break, in seconds. Required with `begin`, `end` or `bumper`.                              |
-| `max_tail`  | none     | Longest tail cut, in seconds. Required with `tail`.                                                        |
+| Setting     | Default   | Meaning                                                                                                    |
+| ----------- | --------- | ---------------------------------------------------------------------------------------------------------- |
+| `feed`      | or `dir`  | The show's RSS feed URL, http or https. A show has `feed` or `dir`, not both.                              |
+| `dir`       | or `feed` | In place of a feed, a directory of the show's audio files, relative to this file: see below.               |
+| `head`      | none      | Pre-roll cue: cut from the start of the file to the end of the first head match.                           |
+| `begin`     | none      | Mid-roll cue that opens a break: cut from it to the next end cue.                                          |
+| `end`       | none      | Mid-roll cue that closes a break.                                                                          |
+| `bumper`    | none      | Mid-roll cue that both opens and closes breaks, for shows whose breaks open and close with the same sting. |
+| `tail`      | none      | Post-roll cue: cut from the start of the tail match to the end of the file.                                |
+| `max_head`  | none      | Longest head cut, in seconds. Required with `head`.                                                        |
+| `max_break` | none      | Longest mid-roll break, in seconds. Required with `begin`, `end` or `bumper`.                              |
+| `max_tail`  | none      | Longest tail cut, in seconds. Required with `tail`.                                                        |
 
 Cue clips are audio files, usually short WAVs cut with `matrilysin cue`: see
 [Finding a cue for a new show](finding-a-cue.md). A show needs at
@@ -84,6 +85,26 @@ either can be added for a break that opens or closes differently.
 Set the limits with slack: a break longer than its limit is left in, and
 noted. `max_tail` without a `tail` clip lets a break still open at the end of
 the file run to the end.
+
+### Episodes from a directory
+
+A show with `dir` takes its episodes from the audio files directly in that
+directory (`.mp3`, `.m4a`, `.mp4`, `.aac`, `.ogg`, `.oga`, `.opus`), for a show
+you get some other way than a feed. `fetch` cuts them and serves them in a
+feed it makes, titled with the show's name, as it would a feed's. `trial` picks
+its sample from them.
+
+- Each file is one episode, known by its file name: renaming one makes it a new
+  episode. Its title is the name without the extension, and its date is when
+  the file last changed.
+- Hidden files, subdirectories and files whose names hold control characters
+  are ignored.
+- A file changed in the last five minutes waits for a later run, in case it's
+  still being written: a cut-off file would be served short. Write files
+  elsewhere and move them in, or leave them be.
+- Files are only read, never moved or deleted. A served episode stays served
+  after its file goes, until `keep` prunes it.
+- `start` counts from the first run that finds files there.
 
 ## Matching and planning
 

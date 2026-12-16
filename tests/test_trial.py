@@ -73,6 +73,33 @@ class StepRunTest(unittest.TestCase):
                 self.assertEqual(call.call_args.kwargs["formats"], audio.EPISODE_FORMATS)
 
 
+class DirShowTest(unittest.TestCase):
+    def test_picks_from_its_dir_and_copies_the_pick_in(self) -> None:
+        inbox = tempfile.mkdtemp()
+        for day in range(4):
+            path = os.path.join(inbox, f"{day}.mp3")
+            with open(path, "w") as f:
+                f.write(str(day))
+            t = (datetime.datetime.now(UTC) - datetime.timedelta(days=10 - day)).timestamp()
+            os.utime(path, (t, t))
+        show = Show("bb", None, {}, None, None, None, 0.5, 0.4, 1.0, 1.0, 2, dir=inbox)
+        with (
+            tempfile.TemporaryDirectory() as workdir,
+            mock.patch.object(c, "fetch_feed") as fetch_feed,
+            mock.patch.object(c, "download") as download,
+            mock.patch.object(c, "say"),
+        ):
+            paths = c.Paths(workdir, show)
+            os.makedirs(paths.root)
+            picked = c.step_select(show, paths)
+            c.step_download(show, paths, picked)
+            self.assertEqual([e.guid for e in picked], ["3.mp3", "0.mp3"])
+            with open(paths.episode(picked[0])) as f:
+                self.assertEqual(f.read(), "3")
+        fetch_feed.assert_not_called()
+        download.assert_not_called()
+
+
 class PreflightTest(unittest.TestCase):
     def setUp(self) -> None:
         patcher = mock.patch.object(c.shutil, "which", return_value="/usr/bin/ffmpeg")

@@ -5,7 +5,7 @@ For each show in config.toml it:
 
   1. picks a sample of episodes spread over the last year and records the pick,
      so a re-run tests the same episodes;
-  2. downloads them;
+  2. downloads them (or for a show with a dir, copies them in);
   3. checks the cue clips exist, and if not, points you at the downloaded
      episodes to clip them from;
   4. finds each cue in each episode, plans the cuts, and writes the cut file and
@@ -42,12 +42,12 @@ import time
 from collections.abc import Collection, Iterable, Sequence
 from typing import Any
 
-from matrilysin import plan
+from matrilysin import local, plan
 from matrilysin.audio import EPISODE_FORMATS, decode, write_cut, write_snippet
 from matrilysin.breaks import find_breaks, load_needles
 from matrilysin.config import CONFIG_TOML_EXAMPLE, Show, find_config, load_config, without_excluded
 from matrilysin.feed import Episode, episode_filename, parse_feed
-from matrilysin.net import download, fetch_feed
+from matrilysin.net import MAX_EPISODE_BYTES, download, fetch_feed
 from matrilysin.plan import Cut, cut_points_in_output, fmt_ts, keep_segments
 
 RESULT_FORMAT = 7
@@ -181,8 +181,17 @@ def step_select(show: Show, paths: Paths) -> list[Episode]:
                 "delete selection.json to re-pick a full sample"
             )
         return kept
-    say(f"  Fetching {show.feed}")
-    feed_eps = parse_feed(fetch_feed(show.feed))
+    if show.dir is not None:
+        say(f"  Listing {show.dir}")
+        feed_eps = local.episodes(show.dir, datetime.datetime.now(datetime.UTC))
+    elif show.feed is not None:
+        say(f"  Fetching {show.feed}")
+        feed_eps = parse_feed(fetch_feed(show.feed))
+    else:
+        raise ValueError(f"[{show.name}] has neither a feed nor a dir")  # config.show refuses this
+    if not feed_eps:
+        say("  No episodes to pick from")
+        raise SkipShow
     eps = without_excluded(show, feed_eps)
     if len(eps) < len(feed_eps):
         say(f"  Excluded {len(feed_eps) - len(eps)} of {len(feed_eps)} episodes by title")
@@ -194,14 +203,17 @@ def step_select(show: Show, paths: Paths) -> list[Episode]:
     return picked
 
 
-def step_download(paths: Paths, eps: Iterable[Episode]) -> None:
+def step_download(show: Show, paths: Paths, eps: Iterable[Episode]) -> None:
     os.makedirs(paths.episodes, exist_ok=True)
     for e in eps:
         dest = paths.episode(e)
         if os.path.exists(dest):
             continue
         say(f"  Downloading {os.path.basename(dest)}")
-        download(e.url, dest)
+        if show.dir is not None:
+            local.copy_in(show.dir, e, dest, max_bytes=MAX_EPISODE_BYTES)
+        else:
+            download(e.url, dest)
 
 
 def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> None:
@@ -433,7 +445,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             os.makedirs(paths.root, exist_ok=True)
             try:
                 eps = step_select(show, paths)
-                step_download(paths, eps)
+                step_download(show, paths, eps)
                 step_cues(workdir, show, paths)
                 step_run(show, paths, eps, args.rerun)
                 step_review(workdir, show, paths, eps)

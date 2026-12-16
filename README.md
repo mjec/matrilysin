@@ -34,9 +34,9 @@ is unsure, it leaves the audio in.
   interactive page, for checking or trimming a clip by eye.
 - `matrilysin trial`: try a show's clips on a sample of episodes, and walk
   through listening to each cut.
-- `matrilysin fetch`: one unattended pass over every show's feed. It cuts new
-  episodes, and serves them and a rewritten feed as static files. Run it on a
-  timer.
+- `matrilysin fetch`: one unattended pass over every show's feed (or a
+  directory of its audio files). It cuts new episodes, and serves them and a
+  rewritten feed as static files. Run it on a timer.
 
 They need [uv](https://docs.astral.sh/uv/), `ffmpeg` and `ffprobe`. ffmpeg is a
 deliberate dependency: it's what stream-copies MP3 and M4A without

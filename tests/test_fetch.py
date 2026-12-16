@@ -15,6 +15,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 from typing import Any, cast
 from unittest import mock
 from xml.etree import ElementTree
@@ -415,6 +416,67 @@ class RunShowTest(unittest.TestCase):
         fetch.run_show(show(start=3), self.workdir, self.out, "https://ours.example/", self.limits)
         self.assertEqual(self.served_feed(), before)
 
+    def put_local(self, inbox: str, day: int) -> None:
+        """A file in a dir show's directory, holding what day_of reads."""
+        path = os.path.join(inbox, f"ep {day}.mp3")
+        with open(path, "w") as f:
+            f.write(f"local/{day}.mp3")
+        t = (datetime.datetime.now(UTC) - datetime.timedelta(days=10 - day)).timestamp()
+        os.utime(path, (t, t))
+
+    def test_a_dir_show_cuts_its_files_in_place_of_a_feed(self) -> None:
+        inbox = tempfile.mkdtemp()
+        for day in (1, 2, 3):
+            self.put_local(inbox, day)
+        state = self.run_show(show(feed=None, dir=inbox, start=3))
+
+        fetch.fetch_feed.assert_not_called()  # type: ignore[attr-defined]
+        fetch.download.assert_not_called()  # type: ignore[attr-defined]
+        self.assertEqual(
+            {g: e["status"] for g, e in state.items()},
+            {"ep 3.mp3": "served", "ep 2.mp3": "rejected", "ep 1.mp3": "served"},
+        )
+        self.assertEqual(self.read_served(state, "ep 3.mp3"), b"cut [(0.0, 10), (40, 100)] of local/3.mp3")
+        self.assertEqual(
+            self.served_feed(),
+            [(g, f"https://ours.example/bb/{urllib.parse.quote(state[g]['file'])}") for g in ("ep 3.mp3", "ep 1.mp3")],
+        )
+        with open(os.path.join(self.out, "bb", "feed.xml"), "rb") as f:
+            self.assertNotIn(b"file:", f.read())
+        # Its files are the user's: read, never moved or deleted.
+        self.assertEqual(sorted(os.listdir(inbox)), ["ep 1.mp3", "ep 2.mp3", "ep 3.mp3"])
+        self.assertEqual(os.listdir(os.path.join(self.workdir, "fetch", "bb", "downloads")), [])
+
+    def test_a_dir_show_cuts_a_new_file_next_run_and_serves_one_since_removed(self) -> None:
+        inbox = tempfile.mkdtemp()
+        self.put_local(inbox, 1)
+        s = show(feed=None, dir=inbox, start=3)
+        self.run_show(s)
+        os.remove(os.path.join(inbox, "ep 1.mp3"))
+        self.put_local(inbox, 3)
+        state = self.run_show(s)
+        self.assertEqual([g for g, _ in self.served_feed()], ["ep 3.mp3", "ep 1.mp3"])
+        self.assertEqual(state["ep 3.mp3"]["cuts"], [[10, 40]])
+
+    def test_a_dir_show_whose_dir_is_empty_writes_an_empty_feed(self) -> None:
+        state = self.run_show(show(feed=None, dir=tempfile.mkdtemp()))
+        self.assertEqual(state, {})
+        self.assertEqual(self.served_feed(), [])
+
+    def test_a_dir_show_whose_dir_is_missing_changes_nothing(self) -> None:
+        missing = os.path.join(tempfile.mkdtemp(), "nope")
+        fetch.run_show(show(feed=None, dir=missing), self.workdir, self.out, "https://ours.example/", self.limits)
+        fetch.log.assert_called_once()  # type: ignore[attr-defined]
+        self.assertEqual(fetch.log.call_args.args[0], "feed_failed")  # type: ignore[attr-defined]
+        self.assertEqual(os.listdir(os.path.join(self.out, "bb")), [])
+
+    def test_a_dir_shows_file_past_the_size_cap_is_rejected(self) -> None:
+        inbox = tempfile.mkdtemp()
+        self.put_local(inbox, 1)
+        self.limits = config.Limits(max_episode_bytes=3)
+        state = self.run_show(show(feed=None, dir=inbox))
+        self.assertEqual(state["ep 1.mp3"]["status"], "rejected")
+
 
 class MainTest(unittest.TestCase):
     def test_a_failing_show_does_not_stop_the_others(self) -> None:
@@ -491,6 +553,19 @@ class SelfTestTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("bb", detail)
         self.assertIn("no such file", detail)
+
+    def test_every_dir_shows_dir_must_be_a_directory(self) -> None:
+        workdir = tempfile.mkdtemp()
+        with open(os.path.join(workdir, "config.toml"), "w") as f:
+            f.write('[shows.bb]\ndir = "inbox"\ntail = "t.wav"\nmax_tail = 1\n')
+        with mock.patch.object(fetch, "load_needles"):
+            ok, detail = fetch.check_shows(workdir)
+            self.assertFalse(ok)
+            self.assertIn("[bb]", detail)
+            self.assertIn("inbox", detail)
+            os.mkdir(os.path.join(workdir, "inbox"))
+            ok, _ = fetch.check_shows(workdir)
+            self.assertTrue(ok)
 
     def test_ffmpeg_check_needs_ffprobe(self) -> None:
         tool = {

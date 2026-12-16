@@ -16,6 +16,7 @@ Security tab, so it isn't public before there's a fix.
 | feed XML | **no** | the feed's publisher, or anyone who compromises it or its host |
 | enclosure URLs and their redirects | **no** | the same, plus any ad-insertion service in the chain |
 | downloaded audio | **no** | the same |
+| a `dir` show's files and their names | **no** | whatever puts them there: handled as downloaded audio, and a name only ever escaped into XML |
 
 Everything below is about the untrusted rows: a hostile feed is the threat.
 fetch handles it unattended, and `trial` and `cue --feed` download from it too.

@@ -16,6 +16,10 @@ the feed, then for each episode it hasn't seen before:
 
 The sizes and times are the defaults; config.toml's [fetch] can change them.
 
+A show with a dir in place of a feed takes its episodes from the audio files
+in that directory (see matrilysin.local): each is "downloaded" by copying it,
+and served as above, in a feed made for them. Its files are never deleted.
+
 A show that fails is logged and skipped, and the pass exits 1 once the other
 shows have run.
 
@@ -34,8 +38,8 @@ object per line on stdout.
 
 --self-test checks, without touching the network, that this machine can run
 it: ffprobe and ffmpeg probe, decode and cut, Python's Expat has the fixes feed
-parsing relies on, config.toml loads and its cue clips decode, and --out is
-writable. It logs each check and exits 1 if any fails.
+parsing relies on, config.toml loads, its cue clips decode and its dirs exist,
+and --out is writable. It logs each check and exits 1 if any fails.
 
     uv run matrilysin fetch --workdir ~/shows --out /srv/feeds \\
         --base-url https://feeds.example/
@@ -60,6 +64,7 @@ from typing import Literal, NotRequired, TypedDict, cast
 from xml.etree import ElementTree
 from xml.parsers import expat
 
+from matrilysin import local
 from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.config import Limits, Show, find_config, load_config, without_excluded
@@ -269,7 +274,7 @@ def save_state(path: str, state: State) -> None:
 
 
 def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths, limits: Limits) -> ServedEntry | RejectedEntry:
-    """Download ep and serve it, cut if it can be.
+    """Download ep (or copy it in, for a dir show) and serve it, cut if it can be.
 
     Raises DownloadError if the download fails, and OSError if this machine
     can't probe, decode or write (ffmpeg missing, a full disk, the OOM killer):
@@ -286,7 +291,10 @@ def cut_episode(ep: Episode, show: Show, needles: Needles, paths: Paths, limits:
     stem, ext = os.path.splitext(dest)
     part = f"{stem}.part{ext}"  # ffmpeg picks the format by extension
     try:
-        download(ep.url, src, max_bytes=limits.max_episode_bytes, deadline_s=limits.download_deadline_s)
+        if show.dir is not None:
+            local.copy_in(show.dir, ep, src, max_bytes=limits.max_episode_bytes)
+        else:
+            download(ep.url, src, max_bytes=limits.max_episode_bytes, deadline_s=limits.download_deadline_s)
     except UnfetchableError as err:
         return {"status": "rejected", "episode": record(ep), "error": str(err)}
     try:
@@ -344,14 +352,25 @@ def log_outcome(show_name: str, guid: str, e: Outcome) -> None:
         log("served", show=show_name, guid=guid, cuts=len(e["cuts"]), uncut_because=e["error"])
 
 
+def read_source(show: Show) -> tuple[bytes, list[Episode]]:
+    """The show's upstream feed and its episodes, newest first: fetched, or for a
+    dir show, made from the files in its dir."""
+    if show.dir is not None:
+        eps = local.episodes(show.dir, datetime.datetime.now(datetime.UTC))
+        return local.feed_xml(show.name, eps), eps
+    if show.feed is None:
+        raise ValueError(f"[{show.name}] has neither a feed nor a dir")  # config.show refuses this
+    upstream = fetch_feed(show.feed)
+    return upstream, parse_feed(upstream)
+
+
 def run_show(show: Show, workdir: str, out: str, base_url: str, limits: Limits) -> None:
     paths = Paths(workdir, out, show.name)
     os.makedirs(paths.downloads, exist_ok=True)
     os.makedirs(paths.served, exist_ok=True)
     state = load_state(paths.state)
     try:
-        upstream = fetch_feed(show.feed)
-        eps = parse_feed(upstream)
+        upstream, eps = read_source(show)
     except (OSError, http.client.HTTPException, ValueError, ElementTree.ParseError) as err:
         log("feed_failed", show=show.name, error=error_text(err))
         return
@@ -452,9 +471,11 @@ def check_shows(workdir: str) -> Check:
                 load_needles(show)
             except RuntimeError as err:
                 return False, f"[{show.name}] cue clips: {err}"
+            if show.dir is not None and not os.path.isdir(show.dir):
+                return False, f"[{show.name}] dir {show.dir} is not a directory"
     except (OSError, ValueError) as err:
         return False, f"config.toml: {err}"
-    return True, f"{len(shows)} show(s), cue clips decode"
+    return True, f"{len(shows)} show(s), cue clips decode, dirs exist"
 
 
 def check_out(out: str) -> Check:
