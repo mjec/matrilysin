@@ -100,6 +100,14 @@ render with whoever makes it:
 > *Bioinformatics* 2020; 36(9): 2909-2911.
 > [doi:10.1093/bioinformatics/btaa009](https://doi.org/10.1093/bioinformatics/btaa009)
 
+The structure is PDB entry [1MMP](https://doi.org/10.2210/pdb1MMP/pdb), matrilysin
+with an inhibitor bound. PDB data is
+[public domain (CC0)](https://www.rcsb.org/pages/policies), and this one is from:
+
+> Browner MF, Smith WW, Castelhano AL. Matrilysin-inhibitor complexes: common
+> themes among metalloproteases. *Biochemistry* 1995; 34: 6602-6610.
+> [doi:10.1021/bi00020a004](https://doi.org/10.1021/bi00020a004)
+
 ## The name
 
 [Matrilysin](https://en.wikipedia.org/wiki/MMP7) is a protein that breaks down
