@@ -29,12 +29,18 @@ REFRESH_S = 24 * 3600  # upstream may change its art without changing the URL
 # ffmpeg's demuxers for a lone image. It's told an image's format by its
 # content, as the files render gives it have no extension.
 IMAGE_FORMATS = ("jpeg_pipe", "png_pipe")
-MAX_PIXELS = 6000 * 6000  # decoded, 4 bytes each; Apple's largest is 3000 x 3000
+MAX_PIXELS = 6000 * 6000  # decoded, 4 bytes each: ffmpeg's hard limit
+# What an image may have, a margin under MAX_PIXELS: ffprobe passes some
+# images a little short of it that ffmpeg's decoder then refuses.
+MAX_ART_PIXELS = 5000 * 5000
 RENDER_TIMEOUT_S = 60  # a 3000 x 3000 cover takes well under a second
 
-# Apple Podcasts takes covers from 1400 x 1400 to 3000 x 3000.
+# Apple Podcasts takes covers from 1400 x 1400 to 3000 x 3000: art is scaled
+# till its longer side is in that range, and refused if its shorter side would
+# then be too thin to put an overlay on.
 MIN_SIDE = 1400
 MAX_SIDE = 3000
+MIN_SHORTER_SIDE = 64
 OVERLAY_SCALE = 0.4  # of the cover's shorter side: legible in a list of podcasts
 OVERLAY_MARGIN = 0.02  # likewise
 # On a backdrop, the overlay is this much of the disc's width, and the disc is
@@ -74,7 +80,7 @@ def render(art: bytes | None, overlay: bytes | None, backdrop: bool = False) -> 
             side = min(max(MIN_SIDE, *images[0][1]), MAX_SIDE)
             width, height = side, side
         else:
-            width, height = images[0][1]
+            width, height = cover_size(*images[0][1])
         shorter = min(width, height)
         box, margin = round(shorter * OVERLAY_SCALE), round(shorter * OVERLAY_MARGIN)
         # Input 0 is the white; each image is scaled, then laid on what's below.
@@ -106,6 +112,18 @@ def render(art: bytes | None, overlay: bytes | None, backdrop: bool = False) -> 
         )
 
 
+def cover_size(width: int, height: int) -> tuple[int, int]:
+    """The size of the cover drawn on art of this size: scaled, keeping its
+    shape, till its longer side is from MIN_SIDE to MAX_SIDE. Raises
+    RuntimeError if its shorter side would be under MIN_SHORTER_SIDE."""
+    longer = max(width, height)
+    scale = min(max(longer, MIN_SIDE), MAX_SIDE) / longer
+    scaled = round(width * scale), round(height * scale)
+    if min(scaled) < MIN_SHORTER_SIDE:
+        raise RuntimeError(f"cover: art of {width} x {height} is too thin to draw on")
+    return scaled
+
+
 def confined_image() -> list[str]:
     """audio.confined, for an image: and it's never decoded past MAX_PIXELS,
     however many a few bytes of PNG say it has."""
@@ -114,14 +132,15 @@ def confined_image() -> list[str]:
 
 def image_size(path: str) -> tuple[int, int]:
     """path's width and height, or RuntimeError if it isn't one of IMAGE_FORMATS
-    or is past MAX_PIXELS. ffprobe gives the latter no size, and exits 0."""
+    or is past MAX_ART_PIXELS. ffprobe gives one past MAX_PIXELS no size, and
+    exits 0."""
     flags = ["-v", "error", *confined_image(), "-show_entries", "stream=width,height", "-of", "json"]
     out = json.loads(run("ffprobe", flags, [path], f"probing the cover's {os.path.basename(path)}", RENDER_TIMEOUT_S))
     for stream in out.get("streams", []):
         width, height = int(stream.get("width", 0)), int(stream.get("height", 0))
-        if width > 0 and height > 0:
+        if 0 < width * height <= MAX_ART_PIXELS:
             return width, height
-    raise RuntimeError(f"cover: {os.path.basename(path)} is not a PNG or JPEG of at most {MAX_PIXELS} pixels")
+    raise RuntimeError(f"cover: {os.path.basename(path)} is not a PNG or JPEG of at most {MAX_ART_PIXELS} pixels")
 
 
 def upstream_art(url: str, directory: str) -> bytes:

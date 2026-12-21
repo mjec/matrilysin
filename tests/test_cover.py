@@ -27,6 +27,27 @@ class FileNameTest(unittest.TestCase):
             self.assertRegex(name, r"^cover-[0-9a-f]{16}\.jpg$")
 
 
+class CoverSizeTest(unittest.TestCase):
+    def test_apples_sizes_stay_as_they_are(self) -> None:
+        for size in ((1400, 1400), (3000, 3000), (2000, 1800)):
+            self.assertEqual(cover.cover_size(*size), size)
+
+    def test_art_is_scaled_into_apples_sizes_keeping_its_shape(self) -> None:
+        # Apple Podcasts takes 1400 to 3000 pixels: a small cover is scaled up
+        # rather than refused, or its show would go without the overlay.
+        for size, want in (
+            ((6000, 6000), (3000, 3000)),
+            ((4000, 1000), (3000, 750)),
+            ((1, 1), (1400, 1400)),
+            ((600, 300), (1400, 700)),
+        ):
+            self.assertEqual(cover.cover_size(*size), want, size)
+
+    def test_art_too_thin_to_draw_on_is_refused(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "4000 x 10"):
+            cover.cover_size(4000, 10)
+
+
 class RenderTest(unittest.TestCase):
     """What render asks of ffprobe and ffmpeg."""
 
@@ -56,6 +77,12 @@ class RenderTest(unittest.TestCase):
             ):
                 got = [args[i + 1] for i, a in enumerate(args) if a == flag]
                 self.assertEqual(got, [value] * images, (args[0], flag))
+
+    def test_an_image_past_max_art_pixels_is_refused_before_decoding(self) -> None:
+        # ffmpeg's -max_pixels stops a decoder that would go past it, but the
+        # probe passes images a little short of it that then fail to decode.
+        with self.assertRaisesRegex(RuntimeError, "not a PNG or JPEG of at most"):
+            self.render(5001, 5000)
 
     def test_an_image_ffprobe_finds_no_size_for_is_refused(self) -> None:
         # How ffprobe reports one past -max_pixels, exiting 0.

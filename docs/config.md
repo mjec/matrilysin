@@ -173,12 +173,12 @@ colour:
 - An overlay should be a PNG with a transparent background. Yours goes on no
   disc: draw one into it if you want one. A file called `none` or
   `matrilysin` needs a `./` in front.
-- Apple Podcasts takes covers from 1400 to 3000 pixels square, so make
-  `feed_image` that size. It's served as it is, but as a JPEG, with white where
-  it was transparent.
+- Apple Podcasts takes covers from 1400 to 3000 pixels square. A cover is
+  scaled, keeping its shape, so its longer side is in that range, and served as
+  a JPEG, with white where it was transparent. Make `feed_image` square.
 - `fetch` downloads upstream's cover at most once a day, so a new one there can
   take that long to show. A download that fails waits a day too. It must be a
-  PNG or JPEG, up to 20 MiB.
+  PNG or JPEG, up to 20 MiB and 25 million pixels.
 - If a cover can't be made, `fetch` logs `cover_failed`, and serves the last
   good one, or else upstream's. The episodes are served regardless.
 - Episodes with art of their own keep it, so an app that shows it shows no

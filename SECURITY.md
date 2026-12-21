@@ -45,10 +45,11 @@ open URLs or other demuxers. `cue` and `trial` (decode, cut and
 snippets) use the same whitelist.
 
 **Cover art** (`cover.py`). ffmpeg parses this too, if a show has an overlay.
-It's downloaded as an episode is, up to 20 MiB and a minute, then read with the
-same protocol whitelist, only as PNG or JPEG, and never decoded past 36 million
-pixels, so a small file can't claim a huge image. What's served is a new JPEG,
-never upstream's bytes.
+It's downloaded as an episode is, up to 20 MiB, with a minute's deadline and a
+minute's wait for each read, at most once a day. It's read with the same
+protocol whitelist, only as PNG or JPEG, of at most 25 million pixels, and
+ffmpeg never decodes past 36 million, so a small file can't claim a huge image.
+What's served is a new JPEG, never upstream's bytes.
 
 **Files** (`feed.py`, `fetch.py`). Every file name built from feed data is a
 date, a slug of only `a-z0-9-`, a hash of the guid, and an extension from a
