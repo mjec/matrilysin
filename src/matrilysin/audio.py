@@ -3,9 +3,13 @@
 Cuts stream-copy, so the audio kept is never re-encoded. A tool killed by a
 signal (the OOM killer, say) raises ChildProcessError, an OSError: this
 machine's problem, not the file's.
+
+Each command is logged whole, at DEBUG, to the "matrilysin.audio" logger: an
+error says only what was being done, and why it failed.
 """
 
 import json
+import logging
 import os
 import shlex
 import subprocess
@@ -22,7 +26,14 @@ from matrilysin.match import RATE
 # also the demuxers ffmpeg may read an episode with: -format_whitelist matches
 # any of a demuxer's names.
 EPISODE_FORMATS = frozenset({"mp3", "mov", "mp4", "m4a", "aac", "ogg"})
+# What an error keeps of a tool's stderr, on one line. At -loglevel error the
+# first line is the cause, and the rest a summary, or the same error again for
+# each frame of a bad file.
+STDERR_CHARS = 300
 PROBE_TIMEOUT_S = 60  # reading the headers of a local file takes well under a second
+
+
+logger = logging.getLogger(__name__)
 
 
 class NotAudioError(Exception):
@@ -35,14 +46,19 @@ class TooLongError(Exception):
 
 
 def run(tool: str, flags: Sequence[str], args: Sequence[str], context: str, timeout: float | None) -> bytes:
-    """Run tool with flags and args and return its stdout. context leads the
-    error message, which leaves out the flags: trial.py keeps only that message,
-    not the traceback."""
-    p = subprocess.run([tool, *flags, *args], capture_output=True, check=False, timeout=timeout)
+    """Run tool with flags and args and return its stdout. An error is context,
+    then the start of what tool said: context names the file, so it and the code
+    say how the tool was run. The command is too long for fetch's log lines,
+    which would cut it short and lose why: it's logged at DEBUG instead. trial.py
+    keeps only the error, not the traceback."""
+    argv = [tool, *flags, *args]
+    logger.debug("%s", shlex.join(argv))
+    p = subprocess.run(argv, capture_output=True, check=False, timeout=timeout)
     if p.returncode < 0:
-        raise ChildProcessError(f"{context}: {tool} {shlex.join(args)} killed by signal {-p.returncode}")
+        raise ChildProcessError(f"{context}: {tool} killed by signal {-p.returncode}")
     if p.returncode != 0:
-        raise RuntimeError(f"{context}: {tool} {shlex.join(args)} failed: {p.stderr.decode(errors='replace').strip()}")
+        said = "; ".join(line for line in p.stderr.decode(errors="replace").splitlines() if line.strip())
+        raise RuntimeError(f"{context}: {tool} failed: {said[:STDERR_CHARS]}")
     return p.stdout
 
 
@@ -69,7 +85,7 @@ def check_audio(path: str) -> None:
         *("-show_entries", "format=format_name:stream=codec_type", "-of", "json"),
     ]
     try:
-        out = json.loads(run("ffprobe", flags, [path], "check_audio", PROBE_TIMEOUT_S))
+        out = json.loads(run("ffprobe", flags, [path], f"probing {path}", PROBE_TIMEOUT_S))
     except RuntimeError as err:
         raise NotAudioError(str(err)) from err
     except subprocess.TimeoutExpired as err:
@@ -103,7 +119,7 @@ def decode(
     out = ffmpeg(
         *("-copyts", *confine, "-i", path, *cap, "-vn", "-af", "aresample=async=1:first_pts=0"),
         *("-ac", "1", "-ar", str(RATE), "-f", "s16le", "pipe:"),
-        context="decode",
+        context=f"decoding {path}",
         timeout=timeout,
     )
     samples = np.frombuffer(out, np.int16)
@@ -135,5 +151,5 @@ def write_snippet(src: str, dest: str, start: float, end: float, formats: Collec
     ffmpeg(
         *confine,
         *("-ss", f"{start:.3f}", "-i", src, "-t", f"{end - start:.3f}", "-c", "copy", dest),
-        context="write_snippet",
+        context=f"cutting a snippet of {src}",
     )

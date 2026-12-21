@@ -116,7 +116,7 @@ def image_size(path: str) -> tuple[int, int]:
     """path's width and height, or RuntimeError if it isn't one of IMAGE_FORMATS
     or is past MAX_PIXELS. ffprobe gives the latter no size, and exits 0."""
     flags = ["-v", "error", *confined_image(), "-show_entries", "stream=width,height", "-of", "json"]
-    out = json.loads(run("ffprobe", flags, [path], "cover", RENDER_TIMEOUT_S))
+    out = json.loads(run("ffprobe", flags, [path], f"probing the cover's {os.path.basename(path)}", RENDER_TIMEOUT_S))
     for stream in out.get("streams", []):
         width, height = int(stream.get("width", 0)), int(stream.get("height", 0))
         if width > 0 and height > 0:
