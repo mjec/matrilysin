@@ -1,6 +1,6 @@
 # matrilysin
 
-<img src="src/matrilysin/matrilysin.png" alt="The structure of matrilysin: a purple ribbon around two amber zinc ions and two green calcium ions" width="240">
+<img src="docs/logo.png" alt="The structure of matrilysin: a purple ribbon around two amber zinc ions and two green calcium ions" width="240">
 
 Cut podcast ad breaks that are bounded by recurring cue sounds (bumpers).
 
@@ -88,8 +88,9 @@ named contributor to this repository, responsibility for infringement falls to
 the person making a copy of or otherwise using this repository. Do so at your
 own risk.
 
-The [logo](src/matrilysin/matrilysin.png) is mjec's own render, and is licensed
-under GPL v3.0 or later too. It was made with
+The [logo](src/matrilysin/matrilysin.png), and its
+[smaller copy](docs/logo.png), is mjec's own render, and is licensed under GPL
+v3.0 or later too. It was made with
 [Protein Imager](https://3dproteinimaging.com/protein-imager), whose
 [terms](https://3dproteinimaging.com/terms-conditions) leave the copyright in a
 render with whoever makes it:
