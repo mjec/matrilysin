@@ -11,7 +11,7 @@ from collections.abc import Iterable
 from typing import Any, cast
 
 from matrilysin import net
-from matrilysin.feed import Episode
+from matrilysin.feed import Episode, xml_safe
 from matrilysin.match import DEFAULT_THRESH
 from matrilysin.plan import MERGE_GAP
 
@@ -34,6 +34,8 @@ SHARED_KEYS = {
     "episodes",
     "keep",
     "start",
+    "feed_title",
+    "feed_author",
     *LIMIT_FOR.values(),
 }
 SOURCE_KEYS = ("feed", "dir")  # a show has one: where its episodes come from
@@ -59,6 +61,8 @@ CONFIG_TOML_EXAMPLE = """\
 # keep = 10                 # fetch: serve the newest 10 (default: all)
 # start = 3                 # fetch: how many to cut on the first run (default: keep, or 3)
 # exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
+# feed_title = "%s via matrilysin"  # fetch: the served feed's title; %s is the original
+# feed_author = "%s via matrilysin" # fetch: its author, likewise
 
 # The fetcher's limits. An episode past either size is rejected, unless it's
 # only too long to cut, when it's served uncut. A download past its time is
@@ -105,6 +109,8 @@ class Show:
     start: int = DEFAULT_START  # how many episodes fetch cuts on a show's first run
     merge_gap: float = MERGE_GAP  # matches closer than this are one bumper
     dir: str | None = None  # absolute: the directory of audio files a show has in place of a feed
+    feed_title: str | None = None  # the served feed's, as feed.Relabel takes it; None leaves upstream's
+    feed_author: str | None = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -256,7 +262,19 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
         "exclude": exclude,
         "keep": keep,
         "start": positive_int(t, "start", where) or keep or DEFAULT_START,
+        "feed_title": feed_text(t, "feed_title", where),
+        "feed_author": feed_text(t, "feed_author", where),
     }
+
+
+def feed_text(t: dict[str, Any], key: str, where: str) -> str | None:
+    """t[key], text to put in a feed, or None if it is not set."""
+    if key not in t:
+        return None
+    value = t[key]
+    if not isinstance(value, str) or not value.strip() or not xml_safe(value):
+        raise ValueError(f"{where}: {key} {value!r} must be text, not blank and with no control characters")
+    return value
 
 
 def positive_int(t: dict[str, Any], key: str, where: str) -> int | None:

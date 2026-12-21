@@ -22,6 +22,8 @@ the show with yours.
 # keep = 10                 # fetch: serve the newest 10 (default: all)
 # start = 3                 # fetch: how many to cut on the first run (default: keep, or 3)
 # exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
+# feed_title = "%s via matrilysin"  # fetch: the served feed's title; %s is the original
+# feed_author = "%s via matrilysin" # fetch: its author, likewise
 
 # The fetcher's limits. An episode past either size is rejected, unless it's
 # only too long to cut, when it's served uncut. A download past its time is
@@ -132,6 +134,25 @@ These can go in `[defaults]` or in a show.
 
 `fetch` looks at each episode once. Changing `exclude` or `start` later neither
 pulls in old episodes nor removes served ones.
+
+## How the served feed looks
+
+These can go in `[defaults]` or in a show, and make it clear in a podcast app
+which podcasts come through matrilysin. Left out, the feed keeps upstream's.
+
+| Setting       | Default    | Meaning                                                              |
+| ------------- | ---------- | -------------------------------------------------------------------- |
+| `feed_title`  | upstream's | `fetch`: the served feed's title. `%s` in it is the original.        |
+| `feed_author` | upstream's | `fetch`: the served feed's author. `%s` in it is the original.       |
+
+`feed_title = "%s via matrilysin"` makes `Money Stuff` into `Money Stuff via
+matrilysin`. Text without `%s` replaces the original. A show opts out of a
+setting in `[defaults]` with `"%s"`.
+
+- A feed with no author gets one only from text without `%s`.
+- A `dir` show's original title is the show's name, and it has no author.
+- Episodes keep their own titles and authors.
+- A change takes effect on the next run.
 
 ## Fetch limits
 

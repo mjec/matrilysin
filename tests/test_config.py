@@ -222,6 +222,30 @@ class LoadConfigTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, r"'bb'.*\[shows\.bb\]"):
             config.load_config(p)
 
+    def test_the_feeds_text_is_left_alone_unless_set(self) -> None:
+        _, p = self.write(
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n'
+            '[shows.b]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nfeed_title = "%s!"\nfeed_author = "Me"\n'
+        )
+        loaded = config.load_config(p).shows
+        self.assertEqual((loaded["a"].feed_title, loaded["a"].feed_author), (None, None))
+        self.assertEqual((loaded["b"].feed_title, loaded["b"].feed_author), ("%s!", "Me"))
+
+    def test_a_show_can_opt_out_of_defaults_text(self) -> None:
+        _, p = self.write(
+            '[defaults]\nfeed_title = "%s via matrilysin"\n'
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nfeed_title = "%s"\n'
+        )
+        self.assertEqual(config.load_config(p).shows["a"].feed_title, "%s")
+
+    def test_the_feeds_text_must_be_text_xml_can_hold(self) -> None:
+        for key in ("feed_title", "feed_author"):
+            for value in ("3", '" "', r'"\u0007"'):
+                with self.subTest(key=key, value=value):
+                    _, p = self.write(f"[defaults]\n{key} = {value}\n")
+                    with self.assertRaisesRegex(ValueError, rf"\[defaults\]: {key} .* must be text"):
+                        config.load_config(p)
+
     def test_no_shows_is_fine(self) -> None:
         _, p = self.write("[defaults]\nthresh = 0.8\n")
         self.assertEqual(config.load_config(p).shows, {})

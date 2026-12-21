@@ -70,9 +70,9 @@ class EpisodesTest(unittest.TestCase):
 
     def test_a_name_xml_cannot_hold_is_left_out(self) -> None:
         # Its guid goes in the served feed, which would no longer parse.
-        self.assertFalse(local.xml_safe("bell\x07.mp3"))
-        self.assertFalse(local.xml_safe("undecodable-\udcff.mp3"))  # os.fsdecode's surrogateescape
-        self.assertTrue(local.xml_safe("café & <friends>.mp3"))
+        self.assertFalse(feed.xml_safe("bell\x07.mp3"))
+        self.assertFalse(feed.xml_safe("undecodable-\udcff.mp3"))  # os.fsdecode's surrogateescape
+        self.assertTrue(feed.xml_safe("café & <friends>.mp3"))
 
 
 class CopyInTest(unittest.TestCase):

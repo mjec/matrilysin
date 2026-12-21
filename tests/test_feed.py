@@ -404,6 +404,76 @@ class RewriteFeedTest(unittest.TestCase):
         self.assertEqual(channel.findtext("title"), "Show")
 
 
+class RelabelTest(unittest.TestCase):
+    """The channel's title and author, reworded so the feed says it's ours."""
+
+    def channel(self, xml: bytes, relabel: feed.Relabel) -> ElementTree.Element:
+        channel = ElementTree.fromstring(feed.rewrite_feed(xml, {}, relabel)).find("channel")
+        assert channel is not None
+        return channel
+
+    def test_the_original_goes_where_the_placeholder_is(self) -> None:
+        channel = self.channel(UPSTREAM, feed.Relabel(title="%s via matrilysin", author="%s, 100% cut"))
+        self.assertEqual(channel.findtext("title"), "Show via matrilysin")
+        self.assertEqual(channel.findtext("itunes:author", namespaces=NS), "Host, 100% cut")
+
+    def test_text_without_the_placeholder_replaces_the_original(self) -> None:
+        channel = self.channel(UPSTREAM, feed.Relabel(title="Mine", author="Me"))
+        self.assertEqual(channel.findtext("title"), "Mine")
+        self.assertEqual(channel.findtext("itunes:author", namespaces=NS), "Me")
+
+    def test_by_default_both_stay(self) -> None:
+        channel = self.channel(UPSTREAM, feed.Relabel())
+        self.assertEqual(channel.findtext("title"), "Show")
+        self.assertEqual(channel.findtext("itunes:author", namespaces=NS), "Host")
+
+    def test_every_copy_of_the_title_is_reworded(self) -> None:
+        # Apps differ in which they show; RSS says image's matches the channel's.
+        xml = (
+            f'<rss xmlns:itunes="{NS["itunes"]}"><channel><title>Show</title><itunes:title>Show</itunes:title>'
+            "<image><title> Show </title></image></channel></rss>"
+        ).encode()
+        channel = self.channel(xml, feed.Relabel(title="%s!"))
+        for path in ("title", "itunes:title", "image/title"):
+            with self.subTest(path):
+                self.assertEqual(channel.findtext(path, namespaces=NS), "Show!")
+
+    def test_a_blank_copy_of_the_title_is_left_alone(self) -> None:
+        # "%s via matrilysin" of nothing would be " via matrilysin".
+        xml = (
+            f'<rss xmlns:itunes="{NS["itunes"]}"><channel><title>Show</title><itunes:title/>'
+            "<image><title> </title></image></channel></rss>"
+        ).encode()
+        channel = self.channel(xml, feed.Relabel(title="%s!"))
+        self.assertEqual(channel.findtext("title"), "Show!")
+        self.assertEqual(channel.findtext("itunes:title", namespaces=NS), "")
+        self.assertEqual(channel.findtext("image/title"), " ")
+        channel = self.channel(xml, feed.Relabel(title="Mine"))
+        self.assertEqual(channel.findtext("itunes:title", namespaces=NS), "Mine")
+
+    def test_episodes_keep_their_own(self) -> None:
+        xml = (
+            f'<rss xmlns:itunes="{NS["itunes"]}"><channel><title>Show</title><item><title>Ep</title><guid>g</guid>'
+            '<itunes:author>Guest</itunes:author><enclosure url="https://cdn.example/a.mp3"/></item></channel></rss>'
+        ).encode()
+        served = {"g": feed.Served(url="https://ours.example/a.mp3", length=1, duration=1)}
+        xml = feed.rewrite_feed(xml, served, feed.Relabel(title="%s!", author="Me"))
+        channel = ElementTree.fromstring(xml).find("channel")
+        assert channel is not None
+        self.assertEqual(channel.findtext("item/title"), "Ep")
+        self.assertEqual(channel.findtext("item/itunes:author", namespaces=NS), "Guest")
+
+    def test_a_missing_or_blank_author_is_added_only_if_the_text_stands_alone(self) -> None:
+        # "%s via matrilysin" of nothing would be " via matrilysin".
+        for author in ("", "<itunes:author> </itunes:author>"):
+            xml = f'<rss xmlns:itunes="{NS["itunes"]}"><channel>{author}<item/></channel></rss>'.encode()
+            with self.subTest(author):
+                channel = self.channel(xml, feed.Relabel(author="%s via matrilysin"))
+                self.assertEqual((channel.findtext("itunes:author", namespaces=NS) or "").strip(), "")
+                channel = self.channel(xml, feed.Relabel(author="Me"))
+                self.assertEqual([a.text for a in channel.findall("itunes:author", namespaces=NS)], ["Me"])
+
+
 STRAY = b"""<?xml version="1.0"?>
 <rss version="2.0" xmlns:x="urn:x">
 <channel>
