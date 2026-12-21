@@ -11,7 +11,7 @@ the show with yours.
 
 ```toml
 # Settings every show shares unless it sets its own: any show setting but its
-# feed or dir and cue clips.
+# feed or dir, cue clips and feed_image.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -24,6 +24,7 @@ the show with yours.
 # exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
 # feed_title = "%s via matrilysin"  # fetch: the served feed's title; %s is the original
 # feed_author = "%s via matrilysin" # fetch: its author, likewise
+# feed_overlay = "matrilysin" # fetch: goes in its cover's corner: our logo, or an image's path
 
 # The fetcher's limits. An episode past either size is rejected, unless it's
 # only too long to cut, when it's served uncut. A download past its time is
@@ -58,7 +59,7 @@ Three tables, and nothing else:
 - `[shows.NAME]`: one per show. NAME becomes a directory name, so it's
   letters, digits, `-` and `_`, starting with a letter or digit.
 - `[defaults]`: settings every show shares unless it sets its own. It can hold
-  any show setting except `feed`, `dir` and the cue clips.
+  any show setting except `feed`, `dir`, the cue clips and `feed_image`.
 - `[fetch]`: limits on what `fetch` will download and cut.
 
 A file with no shows is valid, and does nothing. An unknown table or key is an
@@ -137,13 +138,16 @@ pulls in old episodes nor removes served ones.
 
 ## How the served feed looks
 
-These can go in `[defaults]` or in a show, and make it clear in a podcast app
-which podcasts come through matrilysin. Left out, the feed keeps upstream's.
+These make it clear in a podcast app which podcasts come through matrilysin.
+They can go in `[defaults]` or in a show, but for `feed_image`, which is one
+show's. Left out, the feed keeps upstream's.
 
-| Setting       | Default    | Meaning                                                              |
-| ------------- | ---------- | -------------------------------------------------------------------- |
-| `feed_title`  | upstream's | `fetch`: the served feed's title. `%s` in it is the original.        |
-| `feed_author` | upstream's | `fetch`: the served feed's author. `%s` in it is the original.       |
+| Setting        | Default    | Meaning                                                                                                     |
+| -------------- | ---------- | ----------------------------------------------------------------------------------------------------------- |
+| `feed_title`   | upstream's | `fetch`: the served feed's title. `%s` in it is the original.                                               |
+| `feed_author`  | upstream's | `fetch`: the served feed's author. `%s` in it is the original.                                              |
+| `feed_image`   | upstream's | `fetch`: a PNG or JPEG to serve as the cover, relative to this file.                                        |
+| `feed_overlay` | `"none"`   | `fetch`: what goes in the cover's corner: `"matrilysin"`, our logo, or a PNG or JPEG relative to this file. |
 
 `feed_title = "%s via matrilysin"` makes `Money Stuff` into `Money Stuff via
 matrilysin`. Text without `%s` replaces the original. A show opts out of a
@@ -153,6 +157,32 @@ setting in `[defaults]` with `"%s"`.
 - A `dir` show's original title is the show's name, and it has no author.
 - Episodes keep their own titles and authors.
 - A change takes effect on the next run.
+
+### The cover
+
+`feed_overlay = "matrilysin"` in `[defaults]` puts the logo on every show's
+cover, at 40% of its size:
+
+|                   | no overlay         | an overlay                                |
+| ----------------- | ------------------ | ----------------------------------------- |
+| a feed's cover    | upstream's         | upstream's, with the overlay              |
+| no cover (`dir`)  | none               | the overlay alone, full size, on white    |
+| with `feed_image` | your image         | your image, with the overlay              |
+
+- An overlay should be a PNG with a transparent background. A file called
+  `none` or `matrilysin` needs a `./` in front.
+- Apple Podcasts takes covers from 1400 to 3000 pixels square, so make
+  `feed_image` that size. It's served as it is, but as a JPEG, with white where
+  it was transparent.
+- `fetch` downloads upstream's cover at most once a day, so a new one there can
+  take that long to show. A download that fails waits a day too. It must be a
+  PNG or JPEG, up to 20 MiB.
+- If a cover can't be made, `fetch` logs `cover_failed`, and serves the last
+  good one, or else upstream's. The episodes are served regardless.
+- Episodes with art of their own keep it, so an app that shows it shows no
+  overlay there.
+- The web server must serve `.jpg` as `image/jpeg`: see
+  [SECURITY.md](../SECURITY.md#serving---out).
 
 ## Fetch limits
 

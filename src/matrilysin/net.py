@@ -94,7 +94,7 @@ def download(
     part = dest + ".part"
     try:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
-        with OPENER.open(req, timeout=SOCKET_TIMEOUT_S) as r, open(part, "wb") as f:
+        with OPENER.open(req, timeout=min(SOCKET_TIMEOUT_S, deadline_s)) as r, open(part, "wb") as f:
             copy_capped(r, f, max_bytes, deadline_s)
     except (OSError, http.client.HTTPException, ValueError, DownloadError) as err:
         if isinstance(err, urllib.error.HTTPError):

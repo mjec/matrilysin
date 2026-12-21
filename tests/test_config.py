@@ -211,7 +211,7 @@ class LoadConfigTest(unittest.TestCase):
 
     def test_defaults_hold_only_what_shows_share(self) -> None:
         # A feed or a cue clip belongs to one show.
-        for key in ("feed", "tail", "threshold"):
+        for key in ("feed", "tail", "feed_image", "threshold"):
             with self.subTest(key):
                 _, p = self.write(f'[defaults]\n{key} = "x"\n')
                 with self.assertRaisesRegex(ValueError, rf"\[defaults\].*'{key}'"):
@@ -245,6 +245,40 @@ class LoadConfigTest(unittest.TestCase):
                     _, p = self.write(f"[defaults]\n{key} = {value}\n")
                     with self.assertRaisesRegex(ValueError, rf"\[defaults\]: {key} .* must be text"):
                         config.load_config(p)
+
+    def test_the_cover_is_left_alone_unless_set(self) -> None:
+        _, p = self.write('[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n')
+        s = config.load_config(p).shows["a"]
+        self.assertEqual((s.feed_image, s.feed_overlay), (None, None))
+
+    def test_cover_images_resolve_against_the_workdir(self) -> None:
+        d, p = self.write(
+            '[defaults]\nfeed_overlay = "badge.png"\n'
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nfeed_image = "art/a.png"\n'
+        )
+        s = config.load_config(p).shows["a"]
+        self.assertEqual((s.feed_image, s.feed_overlay), (os.path.join(d, "art/a.png"), os.path.join(d, "badge.png")))
+
+    def test_an_overlay_can_be_none_or_the_built_in_one(self) -> None:
+        d, p = self.write(
+            '[defaults]\nfeed_overlay = "matrilysin"\nmax_tail = 1\n'
+            '[shows.a]\nfeed = "f"\ntail = "t.wav"\n'
+            '[shows.b]\nfeed = "f"\ntail = "t.wav"\nfeed_overlay = "none"\n'
+            '[shows.c]\nfeed = "f"\ntail = "t.wav"\nfeed_overlay = "./none"\n'
+        )
+        loaded = config.load_config(p).shows
+        self.assertEqual(loaded["a"].feed_overlay, config.OVERLAYS["matrilysin"])
+        self.assertTrue(os.path.isfile(config.OVERLAYS["matrilysin"]))
+        self.assertIsNone(loaded["b"].feed_overlay)
+        self.assertEqual(loaded["c"].feed_overlay, os.path.join(d, "./none"))
+
+    def test_cover_images_must_be_paths(self) -> None:
+        show = '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n'
+        for text in ("[defaults]\nfeed_overlay = true\n", show + 'feed_overlay = ""\n', show + "feed_image = 3\n"):
+            with self.subTest(text):
+                _, p = self.write(text)
+                with self.assertRaisesRegex(ValueError, r"feed_(overlay|image) .* must be a path"):
+                    config.load_config(p)
 
     def test_no_shows_is_fine(self) -> None:
         _, p = self.write("[defaults]\nthresh = 0.8\n")

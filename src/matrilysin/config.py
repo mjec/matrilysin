@@ -8,6 +8,7 @@ import os
 import re
 import tomllib
 from collections.abc import Iterable
+from importlib import resources
 from typing import Any, cast
 
 from matrilysin import net
@@ -23,7 +24,8 @@ DEFAULT_EPISODES = 5
 DEFAULT_START = 3
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break", "tail": "max_tail"}
-# What [defaults] may set: everything but a show's feed or dir and cue clips.
+# What [defaults] may set: everything but what is one show's own, which is its
+# feed or dir, its cue clips and its cover.
 SHARED_KEYS = {
     "exclude",
     "thresh",
@@ -36,10 +38,14 @@ SHARED_KEYS = {
     "start",
     "feed_title",
     "feed_author",
+    "feed_overlay",
     *LIMIT_FOR.values(),
 }
 SOURCE_KEYS = ("feed", "dir")  # a show has one: where its episodes come from
-SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS}
+SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS, "feed_image"}
+NO_OVERLAY = "none"
+# feed_overlay's built-in images, by name: ./NAME is a file called that.
+OVERLAYS = {"matrilysin": str(resources.files("matrilysin") / "matrilysin.png")}
 TABLES = ("defaults", "fetch", "shows")
 # [fetch]'s keys, in the units people think in, and what each is in Limits.
 FETCH_KEYS = {
@@ -50,7 +56,7 @@ FETCH_KEYS = {
 
 CONFIG_TOML_EXAMPLE = """\
 # Settings every show shares unless it sets its own: any show setting but its
-# feed or dir and cue clips.
+# feed or dir, cue clips and feed_image.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -63,6 +69,7 @@ CONFIG_TOML_EXAMPLE = """\
 # exclude = "best of|trailer"  # skip episodes whose title matches (regex, any case)
 # feed_title = "%s via matrilysin"  # fetch: the served feed's title; %s is the original
 # feed_author = "%s via matrilysin" # fetch: its author, likewise
+# feed_overlay = "matrilysin" # fetch: goes in its cover's corner: our logo, or an image's path
 
 # The fetcher's limits. An episode past either size is rejected, unless it's
 # only too long to cut, when it's served uncut. A download past its time is
@@ -111,6 +118,8 @@ class Show:
     dir: str | None = None  # absolute: the directory of audio files a show has in place of a feed
     feed_title: str | None = None  # the served feed's, as feed.Relabel takes it; None leaves upstream's
     feed_author: str | None = None
+    feed_image: str | None = None  # absolute: the served feed's cover; None leaves upstream's
+    feed_overlay: str | None = None  # absolute: an image for the cover's corner
 
 
 @dataclasses.dataclass(frozen=True)
@@ -214,18 +223,25 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
     for k in kinds:
         if LIMIT_FOR[k] not in t:
             raise ValueError(f"{where}: {k!r} needs {LIMIT_FOR[k]!r}")
+    shared = settings(t, where)
+    if shared["feed_overlay"] is not None:
+        shared["feed_overlay"] = os.path.join(base, shared["feed_overlay"])
+    image = image_path(t, "feed_image", where)
     return Show(
         name=name,
         feed=t.get("feed"),
         dir=os.path.join(base, t["dir"]) if "dir" in t else None,
         cues={k: os.path.join(base, t[k]) for k in kinds},
-        **settings(t, where),
+        feed_image=os.path.join(base, image) if image is not None else None,
+        **shared,
     )
 
 
 def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
     """The shared settings in t, checked, with defaults for the rest: Show's
-    fields but name, feed, dir and cues."""
+    fields but name, feed, dir, cues and feed_image. feed_overlay may still be
+    relative to config.toml."""
+    overlay = image_path(t, "feed_overlay", where)
     thresh = float(t.get("thresh", DEFAULT_THRESH))
     rescue_thresh = float(t.get("rescue_thresh", DEFAULT_RESCUE_THRESH))
     for key, value in (("thresh", thresh), ("rescue_thresh", rescue_thresh)):
@@ -264,7 +280,18 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
         "start": positive_int(t, "start", where) or keep or DEFAULT_START,
         "feed_title": feed_text(t, "feed_title", where),
         "feed_author": feed_text(t, "feed_author", where),
+        "feed_overlay": None if overlay in (None, NO_OVERLAY) else OVERLAYS.get(overlay, overlay),
     }
+
+
+def image_path(t: dict[str, Any], key: str, where: str) -> str | None:
+    """t[key], the path of an image, or None if it is not set."""
+    if key not in t:
+        return None
+    value = t[key]
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{where}: {key} {value!r} must be a path")
+    return value
 
 
 def feed_text(t: dict[str, Any], key: str, where: str) -> str | None:

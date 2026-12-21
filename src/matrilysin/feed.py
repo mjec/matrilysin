@@ -18,6 +18,8 @@ rewrite_feed's rules: a podcast app must only ever reach our cut audio.
   and atom:link (self, hub and paging links).
 - The channel's title and author are reworded, if asked (Relabel), so it's
   clear in an app which podcasts are ours. Its episodes keep their own.
+- Its cover is ours, if given one: in itunes:image, and image if it has that.
+  Other copies of upstream's (podcast:images, media:thumbnail) go.
 - Namespace prefixes stay as upstream wrote them: some apps match them literally.
 """
 
@@ -47,6 +49,7 @@ ITUNES = "http://www.itunes.com/dtds/podcast-1.0.dtd"
 ATOM = "http://www.w3.org/2005/Atom"
 MEDIA = "http://search.yahoo.com/mrss/"
 PODCAST = "https://podcastindex.org/namespace/1.0"
+GOOGLEPLAY = "http://www.google.com/schemas/play-podcasts/1.0"
 PSC = "http://podlove.org/simple-chapters"
 
 # RSS's episodes: items that are the channel's children, from the root <rss>.
@@ -73,6 +76,14 @@ XML_CHARS = re.compile("[\t\n\r\x20-퟿-�\U00010000-\U0010ffff]*")
 def xml_safe(text: str) -> bool:
     return XML_CHARS.fullmatch(text) is not None
 
+
+# Copies of the channel's cover, which go when we serve our own.
+OTHER_COVERS = {
+    f"{{{PODCAST}}}images",
+    f"{{{PODCAST}}}image",
+    f"{{{GOOGLEPLAY}}}image",
+    f"{{{MEDIA}}}thumbnail",
+}
 
 EARLIEST = datetime.datetime.min.replace(tzinfo=datetime.UTC)
 
@@ -108,6 +119,7 @@ class Relabel:
 
     title: str | None = None
     author: str | None = None
+    cover: str | None = None  # the URL of ours
 
 
 def published(item: ElementTree.Element) -> datetime.datetime | None:
@@ -259,6 +271,33 @@ def relabel_channel(channel: ElementTree.Element, relabel: Relabel) -> None:
                     el.text = text
     if relabel.author is not None:
         reword(channel, f"{{{ITUNES}}}author", relabel.author)
+    if relabel.cover is not None:
+        replace_cover(channel, relabel.cover)
+
+
+def cover_url(xml_bytes: bytes) -> str | None:
+    """The URL of the channel's cover, if it has one: itunes:image, the larger, or
+    else image."""
+    check_untrusted(xml_bytes)
+    channel = ElementTree.fromstring(xml_bytes).find("channel")
+    if channel is None:
+        return None
+    image = channel.find(f"{{{ITUNES}}}image")
+    href = image.get("href", "") if image is not None else ""
+    return href.strip() or (channel.findtext("image/url") or "").strip() or None
+
+
+def replace_cover(channel: ElementTree.Element, url: str) -> None:
+    for el in list(channel):
+        if el.tag in OTHER_COVERS or el.tag == f"{{{ITUNES}}}image":
+            channel.remove(el)
+    add_to_channel(channel, f"{{{ITUNES}}}image").set("href", url)
+    image = channel.find("image")
+    if image is None:
+        return
+    for el in [el for el in image if el.tag in ("url", "width", "height")]:  # upstream's size, and optional
+        image.remove(el)
+    ElementTree.SubElement(image, "url").text = url
 
 
 def add_to_channel(channel: ElementTree.Element, tag: str) -> ElementTree.Element:

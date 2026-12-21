@@ -474,6 +474,56 @@ class RelabelTest(unittest.TestCase):
                 self.assertEqual([a.text for a in channel.findall("itunes:author", namespaces=NS)], ["Me"])
 
 
+ART = b"""<?xml version="1.0"?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0"
+     xmlns:media="http://search.yahoo.com/mrss/" xmlns:googleplay="http://www.google.com/schemas/play-podcasts/1.0">
+<channel>
+  <title>Show</title>
+  <itunes:image href=" https://cdn.example/big.jpg "/>
+  <image><url>https://cdn.example/small.jpg</url><title>Show</title><width>144</width><height>144</height></image>
+  <podcast:images srcset="https://cdn.example/huge.jpg 3000w"/>
+  <podcast:image href="https://cdn.example/huge.jpg"/>
+  <googleplay:image href="https://cdn.example/big.jpg"/>
+  <media:thumbnail url="https://cdn.example/thumb.jpg"/>
+  <item><guid>g</guid><enclosure url="https://cdn.example/a.mp3"/><itunes:image href="https://cdn.example/ep.jpg"/></item>
+</channel></rss>
+"""
+
+
+class CoverTest(unittest.TestCase):
+    OURS = "https://ours.example/bb/cover-1.jpg"
+
+    def test_the_upstream_cover_is_itunes_image_then_image(self) -> None:
+        self.assertEqual(feed.cover_url(ART), "https://cdn.example/big.jpg")
+        self.assertEqual(
+            feed.cover_url(b"<rss><channel><image><url>https://cdn.example/s.jpg</url></image></channel></rss>"),
+            "https://cdn.example/s.jpg",
+        )
+        self.assertIsNone(feed.cover_url(b"<rss><channel><title>T</title></channel></rss>"))
+
+    def test_ours_replaces_every_copy_but_the_episodes(self) -> None:
+        served = {"g": feed.Served(url="https://ours.example/a.mp3", length=1, duration=1)}
+        xml = feed.rewrite_feed(ART, served, feed.Relabel(cover=self.OURS))
+        channel = ElementTree.fromstring(xml).find("channel")
+        assert channel is not None
+        self.assertEqual([i.get("href") for i in channel.findall("itunes:image", namespaces=NS)], [self.OURS])
+        self.assertEqual(channel.findtext("image/url"), self.OURS)
+        self.assertIsNone(channel.find("image/width"))  # upstream's, and optional
+        self.assertIsNone(channel.find("image/height"))
+        image = channel.find("item/itunes:image", namespaces=NS)
+        assert image is not None
+        self.assertEqual(image.get("href"), "https://cdn.example/ep.jpg")
+        for gone in (b"big.jpg", b"small.jpg", b"huge.jpg", b"thumb.jpg"):
+            self.assertNotIn(gone, xml)
+
+    def test_a_feed_without_a_cover_gets_ours(self) -> None:
+        xml = feed.rewrite_feed(b"<rss><channel><title>T</title></channel></rss>", {}, feed.Relabel(cover=self.OURS))
+        self.assertEqual(feed.cover_url(xml), self.OURS)
+
+    def test_by_default_upstreams_stays(self) -> None:
+        self.assertEqual(feed.cover_url(feed.rewrite_feed(ART, {})), "https://cdn.example/big.jpg")
+
+
 STRAY = b"""<?xml version="1.0"?>
 <rss version="2.0" xmlns:x="urn:x">
 <channel>
