@@ -70,6 +70,18 @@ class CoverSmokeTest(unittest.TestCase):
         image = self.pixels(cover.render(self.image("red", "1400x1400"), self.image("lime@0", "300x300")))
         self.assert_pixel(image, 0.8, 0.8, RED)
 
+    def test_a_backdrop_goes_behind_the_overlay_and_nowhere_else(self) -> None:
+        # A dark badge on a dark cover is lost: a pale disc keeps it seen.
+        art, clear = self.image("black", "1400x1400"), self.image("lime@0", "300x300")
+        image = self.pixels(cover.render(art, clear, backdrop=True))
+        for x, y in ((0.1, 0.1), (0.5, 0.8), (0.995, 0.995), (0.62, 0.62)):  # (0.62, 0.62): outside the disc
+            self.assert_pixel(image, x, y, (0, 0, 0))
+        self.assertGreater(int(image[int(0.8 * 1400), int(0.8 * 1400)].min()), 200)  # nearly white
+
+    def test_an_overlay_alone_needs_no_backdrop(self) -> None:
+        overlay = self.image("lime", "400x200")
+        self.assertEqual(cover.render(None, overlay, backdrop=True), cover.render(None, overlay))
+
     def test_transparent_art_goes_on_white(self) -> None:
         # Apple Podcasts takes no transparency, and JPEG has none.
         image = self.pixels(cover.render(self.image("red@0", "1400x1400"), None))

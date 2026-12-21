@@ -506,8 +506,8 @@ class RunShowCoverTest(RunShowCase):
             self.addCleanup(patcher.stop)
 
     @staticmethod
-    def fake_render(art: bytes | None, overlay: bytes | None) -> bytes:
-        return (art or b"") + b"+" + (overlay or b"")
+    def fake_render(art: bytes | None, overlay: bytes | None, backdrop: bool = False) -> bytes:
+        return (art or b"") + b"+" + (overlay or b"") + (b" on a backdrop" if backdrop else b"")
 
     @staticmethod
     def fake_upstream_art(url: str, _directory: str) -> bytes:
@@ -539,6 +539,10 @@ class RunShowCoverTest(RunShowCase):
     def test_an_overlay_goes_on_upstreams_cover(self) -> None:
         self.run_show(show(feed_overlay=self.overlay))
         self.assertEqual(self.served_cover(), b"https://cdn.example/art.jpg+badge")
+
+    def test_the_built_in_overlay_goes_on_a_backdrop(self) -> None:
+        self.run_show(show(feed_overlay=self.overlay, overlay_backdrop=True))
+        self.assertEqual(self.served_cover(), b"https://cdn.example/art.jpg+badge on a backdrop")
 
     def test_a_cover_is_drawn_once_and_replaced_when_the_art_changes(self) -> None:
         s = show(feed_overlay=self.overlay)
@@ -685,7 +689,7 @@ class SelfTestTest(unittest.TestCase):
             with open(os.path.join(workdir, "badge.png"), "wb") as f:
                 f.write(b"badge")
             self.assertTrue(fetch.check_shows(workdir)[0])
-            render.assert_called_once_with(None, b"badge")
+            render.assert_called_once_with(None, b"badge", backdrop=False)
             render.side_effect = RuntimeError("cover: overlay is not a PNG or JPEG")
             ok, detail = fetch.check_shows(workdir)
         self.assertFalse(ok)
