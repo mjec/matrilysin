@@ -22,7 +22,7 @@ from xml.etree import ElementTree
 
 import numpy as np
 
-from matrilysin import audio, breaks, config, feed, fetch, net
+from matrilysin import audio, breaks, config, cover, feed, fetch, net
 from matrilysin.plan import Cut
 
 UTC = datetime.UTC
@@ -178,7 +178,7 @@ def upstream(*eps: feed.Episode) -> bytes:
     return f'<?xml version="1.0"?><rss version="2.0"><channel><title>BB</title>{items}</channel></rss>'.encode()
 
 
-class RunShowTest(unittest.TestCase):
+class RunShowCase(unittest.TestCase):
     """One pass over a show with fakes for everything outside this repo: each
     "download" writes the episode's URL, ffprobe finds g2 isn't audio, and the
     "matcher" cuts 10 s to 40 s out of g3 and finds nothing in g1."""
@@ -257,6 +257,8 @@ class RunShowTest(unittest.TestCase):
         with open(os.path.join(self.out, "bb", state[guid]["file"]), "rb") as f:
             return f.read()
 
+
+class RunShowTest(RunShowCase):
     def test_cuts_rejects_what_is_not_audio_and_writes_the_feed(self) -> None:
         state = self.run_show()
 
@@ -485,6 +487,104 @@ class RunShowTest(unittest.TestCase):
         self.assertEqual(state["ep 1.mp3"]["status"], "rejected")
 
 
+class RunShowCoverTest(RunShowCase):
+    """The cover, in a pass over a show: cover.render joins what it's given."""
+
+    ART = "https://cdn.example/art.jpg"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.feed_xml = self.with_art(self.ART)
+        self.overlay = os.path.join(self.workdir, "badge.png")
+        with open(self.overlay, "wb") as f:
+            f.write(b"badge")
+        self.render = mock.Mock(side_effect=self.fake_render)
+        self.upstream_art = mock.Mock(side_effect=self.fake_upstream_art)
+        for name, fake in (("render", self.render), ("upstream_art", self.upstream_art)):
+            patcher = mock.patch.object(cover, name, fake)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    @staticmethod
+    def fake_render(art: bytes | None, overlay: bytes | None) -> bytes:
+        return (art or b"") + b"+" + (overlay or b"")
+
+    @staticmethod
+    def fake_upstream_art(url: str, _directory: str) -> bytes:
+        return url.encode()
+
+    @staticmethod
+    def with_art(url: str) -> bytes:
+        return upstream(ep(1)).replace(b"<item>", f"<image><url>{url}</url></image><item>".encode(), 1)
+
+    def cover_url(self) -> str | None:
+        with open(os.path.join(self.out, "bb", "feed.xml"), "rb") as f:
+            return feed.cover_url(f.read())
+
+    def covers(self) -> list[str]:
+        return [n for n in os.listdir(os.path.join(self.out, "bb")) if n.startswith("cover-")]
+
+    def served_cover(self) -> bytes:
+        """The one cover in out, which is the one the feed names."""
+        (name,) = self.covers()
+        self.assertEqual(self.cover_url(), f"https://ours.example/bb/{name}")
+        with open(os.path.join(self.out, "bb", name), "rb") as f:
+            return f.read()
+
+    def test_without_settings_upstreams_cover_stays_and_is_not_fetched(self) -> None:
+        self.run_show()
+        self.assertEqual((self.cover_url(), self.covers()), (self.ART, []))
+        self.upstream_art.assert_not_called()
+
+    def test_an_overlay_goes_on_upstreams_cover(self) -> None:
+        self.run_show(show(feed_overlay=self.overlay))
+        self.assertEqual(self.served_cover(), b"https://cdn.example/art.jpg+badge")
+
+    def test_a_cover_is_drawn_once_and_replaced_when_the_art_changes(self) -> None:
+        s = show(feed_overlay=self.overlay)
+        self.run_show(s)
+        self.run_show(s)
+        self.assertEqual(self.render.call_count, 1)
+        self.feed_xml = self.with_art("https://cdn.example/new.jpg")
+        self.run_show(s)
+        self.assertEqual(self.served_cover(), b"https://cdn.example/new.jpg+badge")
+
+    def test_an_image_of_our_own_takes_the_place_of_upstreams(self) -> None:
+        self.run_show(show(feed_image=self.overlay))
+        self.assertEqual(self.served_cover(), b"badge+")
+        self.upstream_art.assert_not_called()
+
+    def test_with_no_cover_beneath_the_overlay_is_the_cover(self) -> None:
+        self.run_show(show(feed=None, dir=tempfile.mkdtemp(), feed_overlay=self.overlay))
+        self.assertEqual(self.served_cover(), b"+badge")
+
+    def test_turning_it_off_puts_upstreams_back(self) -> None:
+        self.run_show(show(feed_overlay=self.overlay))
+        self.run_show(show())
+        self.assertEqual((self.cover_url(), self.covers()), (self.ART, []))
+
+    def test_a_cover_that_fails_leaves_upstreams_and_the_feed_is_still_written(self) -> None:
+        for fake, err in (
+            (self.upstream_art, net.DownloadError("HTTP Error 404")),
+            (self.render, RuntimeError("ffmpeg failed")),
+            (self.render, FileNotFoundError("ffmpeg")),
+        ):
+            with self.subTest(err):
+                good, fake.side_effect = fake.side_effect, err
+                state = self.run_show(show(feed_overlay=self.overlay))
+                fake.side_effect = good
+                self.assertEqual((self.cover_url(), self.covers()), (self.ART, []))
+                self.assertEqual(state["g1"]["status"], "served")
+                self.assertIn("cover_failed", [c.args[0] for c in fetch.log.call_args_list])  # type: ignore[attr-defined]
+
+    def test_a_cover_that_fails_leaves_the_last_good_one(self) -> None:
+        self.run_show(show(feed_overlay=self.overlay))
+        self.feed_xml = self.with_art("https://cdn.example/new.jpg")
+        self.upstream_art.side_effect = net.DownloadError("HTTP Error 404")
+        self.run_show(show(feed_overlay=self.overlay))
+        self.assertEqual(self.served_cover(), b"https://cdn.example/art.jpg+badge")
+
+
 class MainTest(unittest.TestCase):
     def test_a_failing_show_does_not_stop_the_others(self) -> None:
         workdir = tempfile.mkdtemp()
@@ -573,6 +673,23 @@ class SelfTestTest(unittest.TestCase):
             os.mkdir(os.path.join(workdir, "inbox"))
             ok, _ = fetch.check_shows(workdir)
             self.assertTrue(ok)
+
+    def test_every_shows_cover_images_must_draw(self) -> None:
+        workdir = tempfile.mkdtemp()
+        with open(os.path.join(workdir, "config.toml"), "w") as f:
+            f.write('[shows.bb]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\nfeed_overlay = "badge.png"\n')
+        with mock.patch.object(fetch, "load_needles"), mock.patch.object(cover, "render") as render:
+            ok, detail = fetch.check_shows(workdir)  # no badge.png
+            self.assertFalse(ok)
+            self.assertIn("[bb] cover", detail)
+            with open(os.path.join(workdir, "badge.png"), "wb") as f:
+                f.write(b"badge")
+            self.assertTrue(fetch.check_shows(workdir)[0])
+            render.assert_called_once_with(None, b"badge")
+            render.side_effect = RuntimeError("cover: overlay is not a PNG or JPEG")
+            ok, detail = fetch.check_shows(workdir)
+        self.assertFalse(ok)
+        self.assertIn("not a PNG or JPEG", detail)
 
     def test_ffmpeg_check_needs_ffprobe(self) -> None:
         tool = {

@@ -22,7 +22,7 @@ a default or the example drifts from `config.py`.
 
 ## Layout
 
-The package is `src/matrilysin/`, built with uv_build. The first eight modules
+The package is `src/matrilysin/`, built with uv_build. The first nine modules
 are shared by the subcommands; the rest are the command and the subcommands.
 
 - `match.py`: the matcher. Normalised cross-correlation of a cue clip against
@@ -36,6 +36,8 @@ are shared by the subcommands; the rest are the command and the subcommands.
   fetch to rewrite.
 - `audio.py`: the ffprobe and ffmpeg calls, to check a file is an episode's
   audio, to decode, and to stream-copy cuts.
+- `cover.py`: the cover fetch serves for a show: upstream's art or our own, with
+  an overlay such as `matrilysin.png` (package data), drawn by ffmpeg.
 - `breaks.py`: one episode's breaks: decode the cue clips once, then match
   them against an episode's samples and plan its cuts. No files.
 - `config.py`: config.toml: the shows under `[shows.NAME]`, the settings they
@@ -62,12 +64,12 @@ are shared by the subcommands; the rest are the command and the subcommands.
 and skips them if Node is missing. Tests import the installed package
 (`uv sync` installs it editable), never through `sys.path`.
 
-`smoke/` holds tests against real external tools: `audio.py` against ffmpeg,
-and `matrilysin fetch`'s self-test and one pass over a generated episode. They
-are kept out of `tests/` so the unit tests stay fast and need nothing but
-Python and Node. They fail, rather than skip, without ffmpeg, and make their
-audio with ffmpeg's lavfi source: never commit audio for them.
-CI runs them in their own job; `npm run check` does not.
+`smoke/` holds tests against real external tools: `audio.py` and `cover.py`
+against ffmpeg, and `matrilysin fetch`'s self-test and one pass over a
+generated episode. They are kept out of `tests/` so the unit tests stay fast
+and need nothing but Python and Node. They fail, rather than skip, without
+ffmpeg, and make their audio with ffmpeg's lavfi source: never commit audio for
+them. CI runs them in their own job; `npm run check` does not.
 
 `bench/cue-sweep/` sweeps `cue`'s `find_clip` over a reviewed trial's real
 audio: hundreds of runs with stated times and lengths off by known amounts,

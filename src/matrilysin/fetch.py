@@ -31,15 +31,19 @@ pulls in old episodes nor unpublishes served ones.
 Then it deletes served episodes past the newest `keep`, and writes
 --out/SHOW/feed.xml (see matrilysin.feed for how the feed is rewritten). The
 audio is at --base-url/SHOW/FILE. A served episode stays in the feed after
-upstream stops listing it, until keep prunes it.
+upstream stops listing it, until keep prunes it. If config.toml says so, the
+feed's title and author are reworded, and its cover is ours (see
+matrilysin.cover), at --base-url/SHOW/cover-HASH.jpg. A cover that can't be made
+is logged, and the last good one served, or else upstream's.
 
 What it has seen is in --workdir/fetch/SHOW/state.json. Logs are one JSON
 object per line on stdout.
 
 --self-test checks, without touching the network, that this machine can run
 it: ffprobe and ffmpeg probe, decode and cut, Python's Expat has the fixes feed
-parsing relies on, config.toml loads, its cue clips decode and its dirs exist,
-and --out is writable. It logs each check and exits 1 if any fails.
+parsing relies on, config.toml loads, its cue clips decode, its cover images
+draw and its dirs exist, and --out is writable. It logs each check and exits 1
+if any fails.
 
     uv run matrilysin fetch --workdir ~/shows --out /srv/feeds \\
         --base-url https://feeds.example/
@@ -55,6 +59,7 @@ import http.client
 import json
 import os
 import shutil
+import subprocess
 import sys
 import tempfile
 import traceback
@@ -64,7 +69,7 @@ from typing import Literal, NotRequired, TypedDict, cast
 from xml.etree import ElementTree
 from xml.parsers import expat
 
-from matrilysin import local
+from matrilysin import cover, local
 from matrilysin.audio import EPISODE_FORMATS, NotAudioError, check_audio, decode, ffmpeg, write_cut
 from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.config import Limits, Show, find_config, load_config, without_excluded
@@ -72,6 +77,7 @@ from matrilysin.feed import (
     Episode,
     Relabel,
     Served,
+    cover_url,
     episode_filename,
     items_by_guid,
     parse_feed,
@@ -206,12 +212,15 @@ def to_prune(show: Show, state: Mapping[str, Entry]) -> list[str]:
     return served[show.keep :]
 
 
+def served_url(base_url: str, show_name: str, file: str) -> str:
+    return f"{base_url.rstrip('/')}/{urllib.parse.quote(show_name)}/{urllib.parse.quote(file)}"
+
+
 def served(state: Mapping[str, Entry], base_url: str, show_name: str) -> dict[str, Served]:
     """What rewrite_feed needs for each served episode."""
-    base = base_url.rstrip("/")
     return {
         g: Served(
-            url=f"{base}/{urllib.parse.quote(show_name)}/{urllib.parse.quote(e['file'])}",
+            url=served_url(base_url, show_name, e["file"]),
             length=e["length"],
             duration=e["duration"],
             item=e["item"].encode() if "item" in e else None,
@@ -241,6 +250,10 @@ class Paths:
     @property
     def downloads(self) -> str:
         return os.path.join(self.private, "downloads")
+
+    @property
+    def art(self) -> str:
+        return os.path.join(self.private, "art")
 
     @property
     def served(self) -> str:
@@ -365,6 +378,59 @@ def read_source(show: Show) -> tuple[bytes, list[Episode]]:
     return upstream, parse_feed(upstream)
 
 
+def read_image(path: str | None) -> bytes | None:
+    if path is None:
+        return None
+    with open(path, "rb") as f:
+        return f.read()
+
+
+def covers(paths: Paths) -> list[str]:
+    """The names of the covers under --out/SHOW, oldest first."""
+    names = [n for n in os.listdir(paths.served) if n.startswith("cover-") and n.endswith(".jpg")]
+    return sorted(names, key=lambda n: os.path.getmtime(os.path.join(paths.served, n)))
+
+
+def make_cover(show: Show, upstream: bytes, paths: Paths) -> str | None:
+    """The name of the show's cover under --out/SHOW, drawn if it's not there
+    yet, or None to leave upstream's."""
+    if show.feed_image is None and show.feed_overlay is None:
+        return None
+    try:
+        overlay = read_image(show.feed_overlay)
+        if show.feed_image is not None:
+            art = read_image(show.feed_image)
+        elif (url := cover_url(upstream)) is not None:
+            os.makedirs(paths.art, exist_ok=True)
+            art = cover.upstream_art(url, paths.art)
+        else:
+            art = None
+        name = cover.file_name(art, overlay)
+        path = os.path.join(paths.served, name)
+        if not os.path.exists(path):
+            write_atomically(path, cover.render(art, overlay))
+            log("cover_drawn", show=show.name, file=name)
+    except Exception as err:  # a cover is never worth holding up the feed
+        log("cover_failed", show=show.name, error=error_text(err))
+        return covers(paths)[-1] if covers(paths) else None
+    return name
+
+
+def write_feed(show: Show, state: State, upstream: bytes, paths: Paths, base_url: str) -> None:
+    """Write --out/SHOW/feed.xml and the cover it names, and delete older covers."""
+    cover_name = make_cover(show, upstream, paths)
+    relabel = Relabel(
+        title=show.feed_title,
+        author=show.feed_author,
+        cover=served_url(base_url, show.name, cover_name) if cover_name is not None else None,
+    )
+    feed_xml = rewrite_feed(upstream, served(state, base_url, show.name), relabel)
+    write_atomically(os.path.join(paths.served, "feed.xml"), feed_xml)
+    for name in covers(paths):  # once the feed no longer names them
+        if name != cover_name:
+            os.remove(os.path.join(paths.served, name))
+
+
 def run_show(show: Show, workdir: str, out: str, base_url: str, limits: Limits) -> None:
     paths = Paths(workdir, out, show.name)
     os.makedirs(paths.downloads, exist_ok=True)
@@ -417,9 +483,7 @@ def run_show(show: Show, workdir: str, out: str, base_url: str, limits: Limits) 
         log("pruned", show=show.name, guid=guid)
     save_state(paths.state, state)
 
-    relabel = Relabel(title=show.feed_title, author=show.feed_author)
-    feed_xml = rewrite_feed(upstream, served(state, base_url, show.name), relabel)
-    write_atomically(os.path.join(paths.served, "feed.xml"), feed_xml)
+    write_feed(show, state, upstream, paths, base_url)
     log("feed_written", show=show.name, episodes=sum(e["status"] == "served" for e in state.values()))
 
 
@@ -474,11 +538,16 @@ def check_shows(workdir: str) -> Check:
                 load_needles(show)
             except RuntimeError as err:
                 return False, f"[{show.name}] cue clips: {err}"
+            if show.feed_image is not None or show.feed_overlay is not None:
+                try:
+                    cover.render(read_image(show.feed_image), read_image(show.feed_overlay))
+                except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
+                    return False, f"[{show.name}] cover: {err}"
             if show.dir is not None and not os.path.isdir(show.dir):
                 return False, f"[{show.name}] dir {show.dir} is not a directory"
     except (OSError, ValueError) as err:
         return False, f"config.toml: {err}"
-    return True, f"{len(shows)} show(s), cue clips decode, dirs exist"
+    return True, f"{len(shows)} show(s), cue clips decode, cover images draw, dirs exist"
 
 
 def check_out(out: str) -> Check:

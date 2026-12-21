@@ -167,6 +167,12 @@ class DownloadTest(unittest.TestCase):
             self.download(FakeResponse([b"abc", b"def", b"ghi"]), max_bytes=5)
         self.assertEqual(os.listdir(self.dir), [])
 
+    def test_no_socket_operation_waits_past_the_deadline(self) -> None:
+        for deadline_s, want in ((60, 60), (30 * 60, net.SOCKET_TIMEOUT_S)):
+            with mock.patch.object(net.OPENER, "open", return_value=FakeResponse([b"a"])) as opened:
+                net.download("https://cdn.example/ep.mp3", self.dest, deadline_s=deadline_s)
+            self.assertEqual(opened.call_args.kwargs["timeout"], want)
+
     def test_a_download_past_its_deadline_fails_for_next_run(self) -> None:
         # A server sending a byte now and then never trips the socket timeout.
         clock = itertools.count(0, 50)

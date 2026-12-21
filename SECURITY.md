@@ -16,6 +16,7 @@ Security tab, so it isn't public before there's a fix.
 | feed XML | **no** | the feed's publisher, or anyone who compromises it or its host |
 | enclosure URLs and their redirects | **no** | the same, plus any ad-insertion service in the chain |
 | downloaded audio | **no** | the same |
+| cover art, and its URL and redirects | **no** | the same; fetched only for a show with `feed_overlay` |
 | a `dir` show's files and their names | **no** | whatever puts them there: handled as downloaded audio, and a name only ever escaped into XML |
 
 Everything below is about the untrusted rows: a hostile feed is the threat.
@@ -42,6 +43,12 @@ it with `-protocol_whitelist file` and `-format_whitelist` limited to those
 formats (mp3, mov/mp4/m4a, aac, ogg), so a crafted file can't make ffmpeg
 open URLs or other demuxers. `cue` and `trial` (decode, cut and
 snippets) use the same whitelist.
+
+**Cover art** (`cover.py`). ffmpeg parses this too, if a show has an overlay.
+It's downloaded as an episode is, up to 20 MiB and a minute, then read with the
+same protocol whitelist, only as PNG or JPEG, and never decoded past 36 million
+pixels, so a small file can't claim a huge image. What's served is a new JPEG,
+never upstream's bytes.
 
 **Files** (`feed.py`, `fetch.py`). Every file name built from feed data is a
 date, a slug of only `a-z0-9-`, a hash of the guid, and an extension from a
@@ -96,6 +103,7 @@ location / {
         audio/mp4 m4a mp4;
         audio/aac aac;
         audio/ogg ogg oga opus;
+        image/jpeg jpg;
     }
     add_header Content-Security-Policy "default-src 'none'; sandbox" always;
     add_header X-Content-Type-Options nosniff always;
@@ -133,10 +141,10 @@ WantedBy=timers.target
 
 ## Known gaps
 
-- **No SSRF filtering.** A feed's enclosure URLs, and their redirects, can
-  point at loopback or private addresses, and fetch will request them. The
-  response is only ever treated as audio, but the request is made. Firewall
-  fetch's egress if that matters where it runs.
+- **No SSRF filtering.** A feed's enclosure and cover URLs, and their redirects,
+  can point at loopback or private addresses, and fetch will request them. The
+  response is only ever treated as audio, or an image, but the request is made.
+  Firewall fetch's egress if that matters where it runs.
 - **`state.json` isn't validated.** fetch deletes the file it names when it
   prunes an episode. Only fetch should write it.
 - **Cutting has no time limit.** Decoding and probing do, but ffmpeg's
