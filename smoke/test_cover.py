@@ -94,6 +94,14 @@ class CoverSmokeTest(unittest.TestCase):
         self.assert_pixel(image, 0.02, 0.5, GREEN)
         self.assert_pixel(image, 0.5, 0.1, WHITE)
 
+    def test_odd_tiny_and_huge_art_draw_at_apples_sizes(self) -> None:
+        for size, want in (("1401x1399", (1399, 1401)), ("1x1", (1400, 1400)), ("4000x4000", (3000, 3000))):
+            with self.subTest(size):
+                image = self.pixels(cover.render(self.image("red", size), self.image("lime", "300x300"), backdrop=True))
+                self.assertEqual(image.shape, (*want, 3))
+                self.assert_pixel(image, 0.1, 0.1, RED)
+                self.assert_pixel(image, 0.8, 0.8, GREEN)
+
     def test_the_built_in_overlay_draws(self) -> None:
         with open(config.OVERLAYS["matrilysin"], "rb") as f:
             overlay = f.read()
@@ -108,6 +116,7 @@ class CoverSmokeTest(unittest.TestCase):
             ("web page", b"<!doctype html><p>Not found"),
             ("empty", b""),
             ("too many pixels", self.image("red", "8000x8000")),
+            ("too many to decode", self.image("red", "5990x5990")),
         ):
             with self.subTest(name), self.assertRaises(RuntimeError):
                 cover.render(art, None)
