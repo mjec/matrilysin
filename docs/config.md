@@ -161,7 +161,8 @@ setting in `[defaults]` with `"%s"`.
 ### The cover
 
 `feed_overlay = "matrilysin"` in `[defaults]` puts the logo on every show's
-cover, at 40% of its size:
+cover, at 40% of its size, on a white disc so it's seen whatever the cover's
+colour:
 
 |                   | no overlay         | an overlay                                |
 | ----------------- | ------------------ | ----------------------------------------- |
@@ -169,8 +170,9 @@ cover, at 40% of its size:
 | no cover (`dir`)  | none               | the overlay alone, full size, on white    |
 | with `feed_image` | your image         | your image, with the overlay              |
 
-- An overlay should be a PNG with a transparent background. A file called
-  `none` or `matrilysin` needs a `./` in front.
+- An overlay should be a PNG with a transparent background. Yours goes on no
+  disc: draw one into it if you want one. A file called `none` or
+  `matrilysin` needs a `./` in front.
 - Apple Podcasts takes covers from 1400 to 3000 pixels square, so make
   `feed_image` that size. It's served as it is, but as a JPEG, with white where
   it was transparent.

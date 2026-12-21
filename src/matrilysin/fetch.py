@@ -405,10 +405,10 @@ def make_cover(show: Show, upstream: bytes, paths: Paths) -> str | None:
             art = cover.upstream_art(url, paths.art)
         else:
             art = None
-        name = cover.file_name(art, overlay)
+        name = cover.file_name(art, overlay, show.overlay_backdrop)
         path = os.path.join(paths.served, name)
         if not os.path.exists(path):
-            write_atomically(path, cover.render(art, overlay))
+            write_atomically(path, cover.render(art, overlay, backdrop=show.overlay_backdrop))
             log("cover_drawn", show=show.name, file=name)
     except Exception as err:  # a cover is never worth holding up the feed
         log("cover_failed", show=show.name, error=error_text(err))
@@ -540,7 +540,8 @@ def check_shows(workdir: str) -> Check:
                 return False, f"[{show.name}] cue clips: {err}"
             if show.feed_image is not None or show.feed_overlay is not None:
                 try:
-                    cover.render(read_image(show.feed_image), read_image(show.feed_overlay))
+                    image, overlay = read_image(show.feed_image), read_image(show.feed_overlay)
+                    cover.render(image, overlay, backdrop=show.overlay_backdrop)
                 except (OSError, RuntimeError, subprocess.TimeoutExpired) as err:
                     return False, f"[{show.name}] cover: {err}"
             if show.dir is not None and not os.path.isdir(show.dir):

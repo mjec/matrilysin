@@ -20,7 +20,8 @@ class FileNameTest(unittest.TestCase):
         # Apps cache a cover by its URL, so a new cover needs a new name.
         made_from = [(b"a", b"b"), (b"b", b"a"), (b"a", None), (None, b"a"), (b"ab", None), (b"a", b"c")]
         names = {cover.file_name(art, overlay) for art, overlay in made_from}
-        self.assertEqual(len(names), len(made_from))
+        names.add(cover.file_name(b"a", b"b", backdrop=True))
+        self.assertEqual(len(names), len(made_from) + 1)
         self.assertEqual(cover.file_name(b"a", b"b"), cover.file_name(b"a", b"b"))
         for name in names:
             self.assertRegex(name, r"^cover-[0-9a-f]{16}\.jpg$")

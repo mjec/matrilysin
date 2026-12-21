@@ -44,7 +44,8 @@ SHARED_KEYS = {
 SOURCE_KEYS = ("feed", "dir")  # a show has one: where its episodes come from
 SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS, "feed_image"}
 NO_OVERLAY = "none"
-# feed_overlay's built-in images, by name: ./NAME is a file called that.
+# feed_overlay's built-in images, by name: ./NAME is a file called that. They
+# go on a backdrop, as they're drawn to be seen on any cover.
 OVERLAYS = {"matrilysin": str(resources.files("matrilysin") / "matrilysin.png")}
 TABLES = ("defaults", "fetch", "shows")
 # [fetch]'s keys, in the units people think in, and what each is in Limits.
@@ -120,6 +121,7 @@ class Show:
     feed_author: str | None = None
     feed_image: str | None = None  # absolute: the served feed's cover; None leaves upstream's
     feed_overlay: str | None = None  # absolute: an image for the cover's corner
+    overlay_backdrop: bool = False  # whether it goes on a backdrop: ours do, yours don't
 
 
 @dataclasses.dataclass(frozen=True)
@@ -281,6 +283,7 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
         "feed_title": feed_text(t, "feed_title", where),
         "feed_author": feed_text(t, "feed_author", where),
         "feed_overlay": None if overlay in (None, NO_OVERLAY) else OVERLAYS.get(overlay, overlay),
+        "overlay_backdrop": overlay in OVERLAYS,
     }
 
 

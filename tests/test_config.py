@@ -271,6 +271,8 @@ class LoadConfigTest(unittest.TestCase):
         self.assertTrue(os.path.isfile(config.OVERLAYS["matrilysin"]))
         self.assertIsNone(loaded["b"].feed_overlay)
         self.assertEqual(loaded["c"].feed_overlay, os.path.join(d, "./none"))
+        # Ours is drawn to be seen on any cover; yours is as you made it.
+        self.assertEqual([loaded[s].overlay_backdrop for s in "abc"], [True, False, False])
 
     def test_cover_images_must_be_paths(self) -> None:
         show = '[shows.a]\nfeed = "f"\ntail = "t.wav"\nmax_tail = 1\n'

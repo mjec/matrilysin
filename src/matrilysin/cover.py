@@ -3,7 +3,9 @@ place, with an overlay in its corner. config.toml's feed_image and feed_overlay.
 
 render draws it with ffmpeg, as a JPEG with no transparency, which Apple
 Podcasts doesn't take. An overlay with nothing beneath it, for a show with no
-cover, is the whole cover.
+cover, is the whole cover. An overlay may go on a backdrop, a pale disc, so
+it's seen on a cover of any colour: matrilysin's logo is dark, and would be
+lost on a dark cover.
 
 Upstream's art is untrusted, so it's held to what an episode is: downloaded over
 http or https only, within a size and a deadline, and read as a local PNG or JPEG
@@ -35,23 +37,29 @@ MIN_SIDE = 1400
 MAX_SIDE = 3000
 OVERLAY_SCALE = 0.4  # of the cover's shorter side: legible in a list of podcasts
 OVERLAY_MARGIN = 0.02  # likewise
+# On a backdrop, the overlay is this much of the disc's width, and the disc is
+# BACKDROP_ALPHA opaque, out of 255: enough to hint at the cover beneath.
+ON_BACKDROP = 0.86
+BACKDROP_ALPHA = 235
 
 # In every cover's name: raise it when render draws the same images differently,
 # so covers are drawn again.
 DRAWING = 1
 
 
-def file_name(art: bytes | None, overlay: bytes | None) -> str:
+def file_name(art: bytes | None, overlay: bytes | None, backdrop: bool = False) -> str:
     """A name for the cover render makes of these: a new one for a new cover, so
     an app that keeps covers by URL fetches it."""
-    parts = [str(DRAWING), *(hashlib.sha256(image).hexdigest() if image else "" for image in (art, overlay))]
+    images = (hashlib.sha256(image).hexdigest() if image else "" for image in (art, overlay))
+    parts = [str(DRAWING), *images, "backdrop" if backdrop else ""]
     return f"cover-{hashlib.sha256(' '.join(parts).encode()).hexdigest()[:16]}.jpg"
 
 
-def render(art: bytes | None, overlay: bytes | None) -> bytes:
-    """A JPEG of art with overlay in its bottom right corner, on white where
-    they're transparent. Without art, overlay fills it. Raises RuntimeError if
-    either isn't a PNG or JPEG, or is too large."""
+def render(art: bytes | None, overlay: bytes | None, backdrop: bool = False) -> bytes:
+    """A JPEG of art with overlay in its bottom right corner, on a backdrop if
+    asked, and on white where they're transparent. Without art, overlay fills
+    it, with no backdrop. Raises RuntimeError if either isn't a PNG or JPEG, or
+    is too large."""
     with tempfile.TemporaryDirectory() as tmp:
         images: list[tuple[str, tuple[int, int]]] = []
         for name, image in (("art", art), ("overlay", overlay)):
@@ -74,7 +82,16 @@ def render(art: bytes | None, overlay: bytes | None) -> bytes:
             f"[1]scale={width}:{height}:force_original_aspect_ratio=decrease[a]",
             "[0][a]overlay=(W-w)/2:(H-h)/2:format=rgb[cover]",
         ]
-        if len(images) > 1:
+        if len(images) > 1 and backdrop:
+            inner, r = round(box * ON_BACKDROP), box / 2
+            edge = f"clip({r}-hypot(X-{r - 0.5}\\,Y-{r - 0.5})+0.5\\,0\\,1)"  # anti-aliased
+            filters += [
+                f"color=white:s={box}x{box}:d=1,format=rgba,geq=r=255:g=255:b=255:a={BACKDROP_ALPHA}*{edge}[disc]",
+                f"[cover][disc]overlay=W-w-{margin}:H-h-{margin}:format=rgb[cover]",
+                f"[2]scale={inner}:{inner}:force_original_aspect_ratio=decrease[b]",
+                f"[cover][b]overlay=W-{margin}-({box}+w)/2:H-{margin}-({box}+h)/2:format=rgb[cover]",
+            ]
+        elif len(images) > 1:
             filters += [
                 f"[2]scale={box}:{box}:force_original_aspect_ratio=decrease[b]",
                 f"[cover][b]overlay=W-w-{margin}:H-h-{margin}:format=rgb[cover]",
