@@ -80,7 +80,7 @@ class AudioSmokeTest(unittest.TestCase):
 
     def test_decode_error_names_the_file(self) -> None:
         missing = self.out("missing.mp3")
-        with self.assertRaisesRegex(RuntimeError, r"^decode: ffmpeg .*-i .*missing\.mp3"):
+        with self.assertRaisesRegex(RuntimeError, r"^decoding .*missing\.mp3: ffmpeg failed: "):
             audio.decode(missing)
 
     def test_check_audio_passes_an_mp3(self) -> None:
@@ -152,7 +152,7 @@ class AudioSmokeTest(unittest.TestCase):
                     self.assertLessEqual(got, want + EXCESS_PER_SEGMENT * len(keep))
 
     def test_write_cut_error_names_the_source(self) -> None:
-        with self.assertRaisesRegex(RuntimeError, r"^cutting .*missing\.mp3: ffmpeg -f concat"):
+        with self.assertRaisesRegex(RuntimeError, r"^cutting .*missing\.mp3: ffmpeg failed: "):
             audio.write_cut(self.out("missing.mp3"), self.out("never.mp3"), [(0.0, 1.0)])
 
     def test_write_snippet_is_about_the_span(self) -> None:

@@ -13,6 +13,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 import urllib.parse
@@ -721,6 +722,17 @@ class SelfTestTest(unittest.TestCase):
             [(c.kwargs["check"], c.kwargs["ok"]) for c in logged.call_args_list],
             [("ffmpeg", True), ("expat", False), ("shows", True), ("out", True)],
         )
+
+    def test_debug_logs_to_stderr(self) -> None:
+        args = ["--self-test", "--debug", "--workdir", "w", "--out", "o", "--base-url", "https://ours.example/"]
+        with (
+            mock.patch.object(fetch, "self_test", return_value=True),
+            mock.patch.object(fetch.logging, "basicConfig") as configured,
+            self.assertRaises(SystemExit),
+        ):
+            fetch.main(args)
+        self.assertEqual(configured.call_args.kwargs["level"], fetch.logging.DEBUG)
+        self.assertIs(configured.call_args.kwargs["stream"], sys.stderr)
 
     def test_main_exits_1_when_the_self_test_fails(self) -> None:
         args = ["--self-test", "--workdir", "w", "--out", "o", "--base-url", "https://ours.example/"]

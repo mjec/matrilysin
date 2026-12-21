@@ -37,7 +37,8 @@ matrilysin.cover), at --base-url/SHOW/cover-HASH.jpg. A cover that can't be made
 is logged, and the last good one served, or else upstream's.
 
 What it has seen is in --workdir/fetch/SHOW/state.json. Logs are one JSON
-object per line on stdout.
+object per line on stdout. --debug adds each ffmpeg and ffprobe command, on
+stderr.
 
 --self-test checks, without touching the network, that this machine can run
 it: ffprobe and ffmpeg probe, decode and cut, Python's Expat has the fixes feed
@@ -57,6 +58,7 @@ import dataclasses
 import datetime
 import http.client
 import json
+import logging
 import os
 import shutil
 import subprocess
@@ -582,7 +584,10 @@ def main(argv: Sequence[str] | None = None) -> None:
     ap.add_argument("--base-url", required=True, help="the URL --out is served at")
     ap.add_argument("--show", action="append", help="only this show (repeatable)")
     ap.add_argument("--self-test", action="store_true", help="check this machine can run it, then exit")
+    ap.add_argument("--debug", action="store_true", help="log each ffmpeg and ffprobe command to stderr")
     args = ap.parse_args(argv)
+    if args.debug:
+        logging.basicConfig(level=logging.DEBUG, stream=sys.stderr, format="%(name)s: %(message)s")
 
     workdir = os.path.abspath(args.workdir)
     if args.self_test:

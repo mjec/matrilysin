@@ -86,12 +86,43 @@ class FfmpegTest(unittest.TestCase):
         with mock.patch.object(audio.subprocess, "run", ran(-9)), self.assertRaisesRegex(ChildProcessError, "signal 9"):
             audio.ffmpeg("-i", "ep.mp3", context="decode")
 
-    def test_a_failing_ffmpeg_says_so(self) -> None:
+    def test_a_failing_ffmpeg_says_why_and_not_how(self) -> None:
+        # Its command runs to a thousand characters, and a log line cut short
+        # would keep that and lose why.
         with (
-            mock.patch.object(audio.subprocess, "run", ran(1, stderr=b"no such file")),
-            self.assertRaisesRegex(RuntimeError, "^decode: ffmpeg -i ep.mp3 failed: no such file"),
+            mock.patch.object(audio.subprocess, "run", ran(1, stderr=b"no such file\n")),
+            self.assertRaisesRegex(RuntimeError, "^decoding ep.mp3: ffmpeg failed: no such file$"),
         ):
-            audio.ffmpeg("-i", "ep.mp3", context="decode")
+            audio.ffmpeg("-i", "ep.mp3", context="decoding ep.mp3")
+
+    def test_keeps_the_start_of_what_ffmpeg_says_on_one_line(self) -> None:
+        # At -loglevel error, ffmpeg's first line is the cause, and what follows
+        # is a summary, or the same error again for every frame of a bad file.
+        stderr = (
+            "[wav @ 0x1] Format not on whitelist 'mp3'\r\n"
+            + "[in#0 @ 0x2] Error opening input: Invalid argument\r\n" * 500
+            + "Error opening input files: Invalid argument\r\n"
+        )
+        with (
+            mock.patch.object(audio.subprocess, "run", ran(1, stderr=stderr.encode())),
+            self.assertRaises(RuntimeError) as raised,
+        ):
+            audio.ffmpeg("-i", "ep.mp3", context="decoding ep.mp3")
+        message = str(raised.exception)
+        self.assertTrue(
+            message.startswith(
+                "decoding ep.mp3: ffmpeg failed: [wav @ 0x1] Format not on whitelist 'mp3'; "
+                "[in#0 @ 0x2] Error opening input: Invalid argument"
+            ),
+            message,
+        )
+        self.assertNotIn("\n", message)
+        self.assertLessEqual(len(message), len("decoding ep.mp3: ffmpeg failed: ") + audio.STDERR_CHARS)
+
+    def test_logs_the_whole_command_for_debugging(self) -> None:
+        with mock.patch.object(audio.subprocess, "run", ran()), self.assertLogs("matrilysin.audio", "DEBUG") as logs:
+            audio.ffmpeg("-i", "my ep.mp3", context="decoding")
+        self.assertEqual(logs.output, ["DEBUG:matrilysin.audio:ffmpeg -nostdin -loglevel error -y -i 'my ep.mp3'"])
 
     def test_passes_its_timeout_on(self) -> None:
         run = ran()
