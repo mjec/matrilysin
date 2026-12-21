@@ -16,6 +16,8 @@ rewrite_feed's rules: a podcast app must only ever reach our cut audio.
 - The channel gets itunes:block Yes, so directories don't list it, and loses its
   links back upstream: itunes:new-feed-url (apps would move subscribers back)
   and atom:link (self, hub and paging links).
+- The channel's title and author are reworded, if asked (Relabel), so it's
+  clear in an app which podcasts are ours. Its episodes keep their own.
 - Namespace prefixes stay as upstream wrote them: some apps match them literally.
 """
 
@@ -63,6 +65,15 @@ DROP_FROM_ITEM = {
 DROP_FROM_CHANNEL = {f"{{{ITUNES}}}new-feed-url", f"{{{ATOM}}}link", f"{{{ITUNES}}}block"}
 
 
+# XML 1.0's characters: no control characters but tab and newlines, and no
+# lone surrogates, which is how os.fsdecode keeps bytes it can't decode.
+XML_CHARS = re.compile("[\t\n\r\x20-퟿-�\U00010000-\U0010ffff]*")
+
+
+def xml_safe(text: str) -> bool:
+    return XML_CHARS.fullmatch(text) is not None
+
+
 EARLIEST = datetime.datetime.min.replace(tzinfo=datetime.UTC)
 
 
@@ -83,6 +94,20 @@ class Served:
     duration: float | None  # seconds; None keeps upstream's, if any
     # Its item as items_by_guid saved it: served if upstream no longer lists it.
     item: bytes | None = None
+
+
+# In a Relabel's text, where upstream's own goes. Replaced as it is, not by
+# % formatting: a title may well hold a % of its own.
+ORIGINAL = "%s"
+
+
+@dataclasses.dataclass(frozen=True)
+class Relabel:
+    """What the channel says it is, in place of what upstream says. None leaves
+    upstream's; ORIGINAL in a text stands for it."""
+
+    title: str | None = None
+    author: str | None = None
 
 
 def published(item: ElementTree.Element) -> datetime.datetime | None:
@@ -178,9 +203,10 @@ def episode_filename(ep: Episode) -> str:
     return f"{date}-{slug}-{tag}{ext if ext in AUDIO_EXTENSIONS else '.mp3'}"
 
 
-def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
+def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served], relabel: Relabel = Relabel()) -> bytes:
     """The feed to serve in place of xml_bytes, with only the items served names
-    (by item_guid). See this module's docstring for the rules."""
+    (by item_guid), and the channel relabelled. See this module's docstring for
+    the rules."""
     check_untrusted(xml_bytes)
     root = ElementTree.fromstring(xml_bytes)
     channel = root.find("channel")
@@ -212,10 +238,8 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
     drop_stray_items(root, channel)
     # Upstream lists newest first, and what it dropped is older still.
     channel.extend(sorted(kept, key=lambda el: published(el) or EARLIEST, reverse=True))
-    first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
-    block = ElementTree.Element(f"{{{ITUNES}}}block")
-    block.text = "Yes"
-    channel.insert(first_item, block)
+    add_to_channel(channel, f"{{{ITUNES}}}block").text = "Yes"
+    relabel_channel(channel, relabel)
     ElementTree.indent(root)  # added and removed elements leave ragged whitespace
     # The registry is global, and the last prefix registered for a URI wins:
     # itunes for our itunes:block, then saved items', then upstream's.
@@ -224,6 +248,44 @@ def rewrite_feed(xml_bytes: bytes, served: Mapping[str, Served]) -> bytes:
         register_prefixes(item)
     register_prefixes(xml_bytes)
     return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def relabel_channel(channel: ElementTree.Element, relabel: Relabel) -> None:
+    if relabel.title is not None:
+        reword(channel, "title", relabel.title)
+        for path in (f"{{{ITUNES}}}title", "image/title"):  # copies, if it has them
+            for el in channel.iterfind(path):
+                if (text := with_original(relabel.title, el.text)) is not None:
+                    el.text = text
+    if relabel.author is not None:
+        reword(channel, f"{{{ITUNES}}}author", relabel.author)
+
+
+def add_to_channel(channel: ElementTree.Element, tag: str) -> ElementTree.Element:
+    """A new element in channel, before its items."""
+    first_item = next((i for i, el in enumerate(channel) if el.tag == "item"), len(channel))
+    el = ElementTree.Element(tag)
+    channel.insert(first_item, el)
+    return el
+
+
+def with_original(text: str, original: str | None) -> str | None:
+    """text with original in place of ORIGINAL, or None if it needs original
+    and that's missing or blank: "%s via us" would read " via us"."""
+    if ORIGINAL in text and not (original or "").strip():
+        return None
+    return text.replace(ORIGINAL, (original or "").strip())
+
+
+def reword(channel: ElementTree.Element, tag: str, text: str) -> None:
+    """Set channel's tag to text (see with_original), adding it if it's missing."""
+    el = channel.find(tag)
+    reworded = with_original(text, el.text if el is not None else None)
+    if reworded is None:
+        return
+    if el is None:
+        el = add_to_channel(channel, tag)
+    el.text = reworded
 
 
 def drop_stray_items(root: ElementTree.Element, channel: ElementTree.Element) -> None:

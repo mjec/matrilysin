@@ -278,6 +278,13 @@ class RunShowTest(unittest.TestCase):
         )
         self.assertEqual(os.listdir(os.path.join(self.workdir, "fetch", "bb", "downloads")), [])
 
+    def test_the_served_feed_is_relabelled_as_the_show_says(self) -> None:
+        self.run_show(show(start=3, feed_title="%s via matrilysin", feed_author="Me"))
+        channel = ElementTree.parse(os.path.join(self.out, "bb", "feed.xml")).getroot().find("channel")
+        assert channel is not None
+        self.assertEqual(channel.findtext("title"), "BB via matrilysin")
+        self.assertEqual(channel.findtext(f"{{{feed.ITUNES}}}author"), "Me")
+
     def test_serves_uncut_when_cutting_fails(self) -> None:
         fetch.write_cut.side_effect = RuntimeError("cutting: ffmpeg failed")  # type: ignore[attr-defined]
         state = self.run_show()

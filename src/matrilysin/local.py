@@ -18,12 +18,11 @@ import datetime
 import email.utils
 import os
 import pathlib
-import re
 import shutil
 from collections.abc import Sequence
 from xml.etree import ElementTree
 
-from matrilysin.feed import AUDIO_EXTENSIONS, Episode
+from matrilysin.feed import AUDIO_EXTENSIONS, Episode, xml_safe
 from matrilysin.net import DownloadError, TooLargeError
 
 SETTLE = datetime.timedelta(minutes=5)
@@ -38,14 +37,6 @@ TYPES = {
     ".oga": "audio/ogg",
     ".opus": "audio/ogg",
 }
-
-# XML 1.0's characters: no control characters but tab and newlines, and no
-# lone surrogates, which is how os.fsdecode keeps bytes it can't decode.
-XML_CHARS = re.compile("[\t\n\r\x20-퟿-�\U00010000-\U0010ffff]*")
-
-
-def xml_safe(name: str) -> bool:
-    return XML_CHARS.fullmatch(name) is not None
 
 
 def episodes(directory: str, now: datetime.datetime) -> list[Episode]:

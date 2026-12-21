@@ -70,6 +70,7 @@ from matrilysin.breaks import Needles, find_breaks, load_needles
 from matrilysin.config import Limits, Show, find_config, load_config, without_excluded
 from matrilysin.feed import (
     Episode,
+    Relabel,
     Served,
     episode_filename,
     items_by_guid,
@@ -416,7 +417,9 @@ def run_show(show: Show, workdir: str, out: str, base_url: str, limits: Limits) 
         log("pruned", show=show.name, guid=guid)
     save_state(paths.state, state)
 
-    write_atomically(os.path.join(paths.served, "feed.xml"), rewrite_feed(upstream, served(state, base_url, show.name)))
+    relabel = Relabel(title=show.feed_title, author=show.feed_author)
+    feed_xml = rewrite_feed(upstream, served(state, base_url, show.name), relabel)
+    write_atomically(os.path.join(paths.served, "feed.xml"), feed_xml)
     log("feed_written", show=show.name, episodes=sum(e["status"] == "served" for e in state.values()))
 
 
