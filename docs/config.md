@@ -11,7 +11,7 @@ the show with yours.
 
 ```toml
 # Settings every show shares unless it sets its own: any show setting but its
-# feed or dir, cue clips and feed_image.
+# feed or dir, cue clips, ads and feed_image.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -41,6 +41,8 @@ the show with yours.
 # needs begin or end only for a break that opens or closes differently.
 # max_tail without a tail clip lets a break still open at the end run to the
 # end of the file.
+# For ads with no cue around them: ads = "cues/show-ads" is a directory of
+# clips, each a whole ad, cut wherever all of it plays. It needs no limit.
 [shows.money-stuff]
 feed = "https://example.com/feed.rss"  # or dir = "inbox/money-stuff": its audio files
 head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
@@ -76,18 +78,48 @@ error, naming where it is, rather than ignored.
 | `end`       | none      | Mid-roll cue that closes a break.                                                                          |
 | `bumper`    | none      | Mid-roll cue that both opens and closes breaks, for shows whose breaks open and close with the same sting. |
 | `tail`      | none      | Post-roll cue: cut from the start of the tail match to the end of the file.                                |
+| `ads`       | none      | A directory of clips, each a whole ad: cut wherever all of it plays. See below.                            |
 | `max_head`  | none      | Longest head cut, in seconds. Required with `head`.                                                        |
 | `max_break` | none      | Longest mid-roll break, in seconds. Required with `begin`, `end` or `bumper`.                              |
 | `max_tail`  | none      | Longest tail cut, in seconds. Required with `tail`.                                                        |
 
 Cue clips are audio files, usually short WAVs cut with `matrilysin cue`: see
 [Finding a cue for a new show](finding-a-cue.md). A show needs at
-least one. `begin` and `end` go together, unless there's a `bumper`: then
+least one, or `ads`. `begin` and `end` go together, unless there's a `bumper`: then
 either can be added for a break that opens or closes differently.
 
 Set the limits with slack: a break longer than its limit is left in, and
 noted. `max_tail` without a `tail` clip lets a break still open at the end of
 the file run to the end.
+
+### Whole ads
+
+For a show that plays the same ads again and again, but has no sound that marks
+its breaks, `ads` is a directory of the ads themselves:
+
+```toml
+[shows.example-show]
+feed = "https://example.com/show.rss"
+ads = "cues/example-show-ads"
+```
+
+Every audio file in it (WAV, FLAC, or what an episode can be) is one ad. Hidden
+files, subdirectories and anything else are ignored. An ad is cut from its start
+to its end wherever it plays, and nothing else is, so it needs no limit.
+`thresh`, `min_gap` and `clear_zone` don't apply. It works alongside the cues.
+
+- **All of the clip gets cut, so it must be all ad.** Trim it just inside the
+  ad's edges. A clip under 3 seconds is an error: it's likelier a sting, which
+  would go from the show too.
+- All of it must match: a score of 0.8 or more overall, and every half second
+  alike. So a shorter version of an ad, or one playing at a slightly different
+  speed, is left in. Give each version a clip of its own.
+- Two ads in a row need a clip each. A pause between them stays in.
+- An empty or missing directory is an error, and `fetch` leaves the show's new
+  episodes for a later run.
+- `fetch` cuts each episode once, so a new clip counts only for episodes it
+  hasn't yet served.
+- Each clip adds a second or two for every hour of audio.
 
 ### Episodes from a directory
 

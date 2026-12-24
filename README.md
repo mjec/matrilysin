@@ -26,6 +26,8 @@ is unsure, it leaves the audio in.
    begin followed by an end, within a show's maximum break length. Anything
    that doesn't fit is left in and noted. The spec is the docstring of
    [`plan.py`](src/matrilysin/plan.py).
+   A show with no cues but the same ads each time can be given the ads
+   themselves, which are cut wherever they play.
 4. **Cutting.** ffmpeg stream-copies the kept stretches, so the audio isn't
    re-encoded.
 

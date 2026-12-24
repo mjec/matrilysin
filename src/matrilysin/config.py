@@ -1,5 +1,5 @@
 """config.toml: the shows, each naming its feed (or a directory of its audio
-files), its cue clips and the settings for matching them and planning cuts;
+files), its cue clips, its ad clips and the settings for matching them and planning cuts;
 [defaults] for the settings they share; and [fetch] for the fetcher's limits.
 See CONFIG_TOML_EXAMPLE."""
 
@@ -25,7 +25,7 @@ DEFAULT_START = 3
 CUE_KINDS = ("head", "begin", "end", "bumper", "tail")
 LIMIT_FOR = {"head": "max_head", "begin": "max_break", "end": "max_break", "bumper": "max_break", "tail": "max_tail"}
 # What [defaults] may set: everything but what is one show's own, which is its
-# feed or dir, its cue clips and its cover.
+# feed or dir, its cue clips, its ads and its cover.
 SHARED_KEYS = {
     "exclude",
     "thresh",
@@ -42,7 +42,7 @@ SHARED_KEYS = {
     *LIMIT_FOR.values(),
 }
 SOURCE_KEYS = ("feed", "dir")  # a show has one: where its episodes come from
-SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS, "feed_image"}
+SHOW_KEYS = {*SOURCE_KEYS, *CUE_KINDS, *SHARED_KEYS, "ads", "feed_image"}
 NO_OVERLAY = "none"
 # feed_overlay's built-in images, by name: ./NAME is a file called that. They
 # go on a backdrop, as they're drawn to be seen on any cover.
@@ -57,7 +57,7 @@ FETCH_KEYS = {
 
 CONFIG_TOML_EXAMPLE = """\
 # Settings every show shares unless it sets its own: any show setting but its
-# feed or dir, cue clips and feed_image.
+# feed or dir, cue clips, ads and feed_image.
 [defaults]
 # thresh = 0.8              # minimum similarity for a cue match
 # rescue_thresh = 0.8       # for the show-distant quarter of a begin/end that completes a break
@@ -87,6 +87,8 @@ CONFIG_TOML_EXAMPLE = """\
 # needs begin or end only for a break that opens or closes differently.
 # max_tail without a tail clip lets a break still open at the end run to the
 # end of the file.
+# For ads with no cue around them: ads = "cues/show-ads" is a directory of
+# clips, each a whole ad, cut wherever all of it plays. It needs no limit.
 [shows.money-stuff]
 feed = "https://example.com/feed.rss"  # or dir = "inbox/money-stuff": its audio files
 head = "cues/money-stuff-head.wav"    # pre-roll: start of file to this cue
@@ -116,6 +118,7 @@ class Show:
     keep: int | None = None  # fetch serves the newest keep episodes; None keeps all
     start: int = DEFAULT_START  # how many episodes fetch cuts on a show's first run
     merge_gap: float = MERGE_GAP  # matches closer than this are one bumper
+    ads: str | None = None  # absolute: a directory of whole ads to cut
     dir: str | None = None  # absolute: the directory of audio files a show has in place of a feed
     feed_title: str | None = None  # the served feed's, as feed.Relabel takes it; None leaves upstream's
     feed_author: str | None = None
@@ -218,8 +221,9 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
         if not isinstance(t[k], str):
             raise ValueError(f"{where}: {k} {t[k]!r} must be a string")
     kinds = [k for k in CUE_KINDS if k in t]
-    if not kinds:
-        raise ValueError(f"{where} needs at least one cue: {', '.join(CUE_KINDS)}")
+    ads = file_path(t, "ads", where)
+    if not kinds and ads is None:
+        raise ValueError(f"{where} needs at least one cue: {', '.join(CUE_KINDS)}; or 'ads'")
     if ("begin" in t) != ("end" in t) and "bumper" not in t:
         raise ValueError(f"{where}: 'begin' and 'end' go together, unless there is a 'bumper'")
     for k in kinds:
@@ -228,12 +232,13 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
     shared = settings(t, where)
     if shared["feed_overlay"] is not None:
         shared["feed_overlay"] = os.path.join(base, shared["feed_overlay"])
-    image = image_path(t, "feed_image", where)
+    image = file_path(t, "feed_image", where)
     return Show(
         name=name,
         feed=t.get("feed"),
         dir=os.path.join(base, t["dir"]) if "dir" in t else None,
         cues={k: os.path.join(base, t[k]) for k in kinds},
+        ads=os.path.join(base, ads) if ads is not None else None,
         feed_image=os.path.join(base, image) if image is not None else None,
         **shared,
     )
@@ -241,9 +246,9 @@ def show(name: str, value: object, defaults: dict[str, Any], base: str, path: st
 
 def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
     """The shared settings in t, checked, with defaults for the rest: Show's
-    fields but name, feed, dir, cues and feed_image. feed_overlay may still be
+    fields but name, feed, dir, cues, ads and feed_image. feed_overlay may still be
     relative to config.toml."""
-    overlay = image_path(t, "feed_overlay", where)
+    overlay = file_path(t, "feed_overlay", where)
     thresh = float(t.get("thresh", DEFAULT_THRESH))
     rescue_thresh = float(t.get("rescue_thresh", DEFAULT_RESCUE_THRESH))
     for key, value in (("thresh", thresh), ("rescue_thresh", rescue_thresh)):
@@ -287,8 +292,8 @@ def settings(t: dict[str, Any], where: str) -> dict[str, Any]:
     }
 
 
-def image_path(t: dict[str, Any], key: str, where: str) -> str | None:
-    """t[key], the path of an image, or None if it is not set."""
+def file_path(t: dict[str, Any], key: str, where: str) -> str | None:
+    """t[key], a path, or None if it is not set."""
     if key not in t:
         return None
     value = t[key]

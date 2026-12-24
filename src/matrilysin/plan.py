@@ -30,6 +30,11 @@ Anything that does not fit (a begin with no end, a break longer than max_break,
 a tail further than max_tail from the end) is left in and noted: a missed ad
 beats cut content.
 
+Ads are apart from all this. An ad clip is a whole ad, not a cue beside one, so
+wherever all of it matches, the ad is cut, from its start to its end: no limit,
+gap or clear zone applies, as nothing but the clip itself goes. One that overlaps
+or touches another cut makes one cut with it. Audio between two ads stays in.
+
 The host often talks over the show-side edge of a bumper (the start of a begin
 cue, the end of an end cue), which drags the whole clip's score down. So the
 show-distant quarter of each begin and end clip (both quarters of a bumper clip)
@@ -50,7 +55,7 @@ MERGE_GAP = 5  # seconds: mid-roll matches closer than this are the same bumper
 class Cut:
     start: float
     end: float
-    kind: str  # head, break, tail
+    kind: str  # head, break, tail, ad
 
     @property
     def length(self) -> float:
@@ -306,6 +311,19 @@ def plan_cuts(  # noqa: PLR0912, PLR0913, PLR0915, PLR0917 -- see the docstring;
         notes.append(unpaired(b) + ("; ignored" if b.role == "end" else "; left in"))
 
     return sorted(cuts, key=lambda c: c.start), notes
+
+
+def with_ads(cuts: Iterable[Cut], ads: Iterable[Match]) -> list[Cut]:
+    """plan_cuts' cuts and one for each ad, in time order. Those that overlap or
+    touch are one cut, which is an "ad" only if nothing else is in it."""
+    out: list[Cut] = []
+    for c in sorted([*cuts, *(Cut(x.start, x.end, "ad") for x in ads)], key=lambda c: c.start):
+        if out and c.start <= out[-1].end:
+            last = out[-1]
+            out[-1] = Cut(last.start, max(last.end, c.end), c.kind if last.kind == "ad" else last.kind)
+        else:
+            out.append(c)
+    return out
 
 
 def within(value: float, limit: float | None) -> bool:
