@@ -11,13 +11,14 @@ From an up-to-date `main`, with CI green:
 uv version --bump minor          # or patch / major; edits pyproject.toml and uv.lock
 v=$(uv version --short)
 git commit -am "Release $v"
-git tag -a "v$v" -m "v$v" -m "What changed, for someone upgrading."
+git tag -a "v$v" --cleanup=whitespace -m "v$v" -m "What changed, for someone upgrading."
 git push origin main "v$v"
 ```
 
-The second `-m` goes at the top of the release's notes. It can be Markdown, but
-not with headings: git drops lines that start with `#` from a tag's message. Leave
-it out if the merged pull requests say enough.
+The second `-m` goes at the top of the release's notes, as Markdown. Leave it
+out if the merged pull requests say enough. `--cleanup=whitespace` keeps its
+headings: by default `git tag`, unlike `git commit -m`, drops lines that start
+with `#`, even from `-m`.
 
 The workflow then:
 
