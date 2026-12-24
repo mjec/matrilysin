@@ -2,7 +2,9 @@
 
 Matching is normalised cross-correlation (cosine similarity, 1.0 = the identical
 waveform) on 8 kHz mono, so a quiet cue under a loud show still scores near 1.0
-and loud speech does not. A cue scores thresh or more to count on its own.
+and loud speech does not. Its sign is ignored: some episodes are mastered with
+their polarity inverted, which sounds the same. A cue scores thresh or more to
+count on its own.
 """
 
 import dataclasses
@@ -16,6 +18,10 @@ RATE = 8000
 CHUNK_SECONDS = 600  # similarity() works through this much audio at a time
 POOL_SAMPLES = RATE // 100  # find_cue looks for peaks among 10 ms block maxima
 DEFAULT_THRESH = 0.8
+# How much better than a plain match near it an inverted one must score to be
+# taken instead. A tonal cue nearly matches its own inverse half a cycle away:
+# on real audio, such ties were within 0.02, and moved cuts by up to 0.1 s.
+INVERTED_HANDICAP = 0.05
 
 # Decoded audio: int16 from ffmpeg, but tests and plot pass floats too.
 Audio = npt.NDArray[np.integer[Any] | np.floating[Any]]
@@ -31,11 +37,18 @@ class Match:
 
 
 def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> Scores:
+    """How alike needle and every window of hay sound: correlation() less its
+    sign, so 0 to 1, and 1.0 is the identical waveform or its inverse."""
+    score = correlation(hay, needle, chunk)
+    return np.abs(score, out=score)
+
+
+def correlation(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> Scores:
     """Normalised cross-correlation of needle against every window of hay.
 
     Returns one float32 score per lag: index k is the cosine similarity of the cue
-    starting at sample k (1.0 = the identical waveform). Windows that are near
-    silence score 0.
+    starting at sample k (1.0 = the identical waveform, -1.0 = its inverse).
+    Windows that are near silence score 0.
 
     Works through hay chunk lags at a time, so the float64 working arrays stay the
     size of one chunk however long the episode.
@@ -61,8 +74,16 @@ def similarity(hay: Audio, needle: Audio, chunk: int = CHUNK_SECONDS * RATE) -> 
     return score
 
 
+def polarity_ranked(signed: Scores) -> Scores:
+    """correlation()'s scores as they compare when choosing the best place for a
+    cue: either polarity, an inverted one less INVERTED_HANDICAP."""
+    return np.maximum(signed, -signed - INVERTED_HANDICAP)
+
+
 def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[Match], float]:
-    """Where needle occurs in hay, by normalised cross-correlation.
+    """Where needle occurs in hay, in either polarity, by similarity().
+    Of matches within a cue-length the best is kept, an inverted one losing
+    INVERTED_HANDICAP in that comparison only.
 
     Returns (matches, best_miss): matches score >= thresh; best_miss is the highest
     peak below thresh, which says how much margin the threshold has. Peaks are at
@@ -72,8 +93,10 @@ def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[
     # Peak-finding on every lag of a long episode needs gigabytes (find_peaks copies
     # to float64, and noise has a local maximum every few samples), so look for
     # peaks among block maxima instead; each keeps its exact lag.
-    values, positions = pool_max(similarity(hay, needle), POOL_SAMPLES)
-    peaks, _ = signal.find_peaks(values, distance=max(1, n // POOL_SAMPLES))
+    signed = correlation(hay, needle)
+    ranks, positions = pool_max(polarity_ranked(signed), POOL_SAMPLES)
+    values = np.abs(signed[positions])
+    peaks, _ = signal.find_peaks(ranks, distance=max(1, n // POOL_SAMPLES))
     matches = [
         Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k])) for k in peaks if values[k] >= thresh
     ]

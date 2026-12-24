@@ -5,6 +5,7 @@ Run from the repository root:
 """
 
 import contextlib
+import dataclasses
 import datetime
 import io
 import os
@@ -105,6 +106,24 @@ class FindClipTest(unittest.TestCase):
         for i, true_at in enumerate((2.0, 2.6, 1.0)):
             self.assertAlmostEqual(clip.at[i], 100.0 + true_at + offset, delta=0.002)
 
+    def test_an_occurrence_with_its_polarity_inverted_gives_the_same_clip(self) -> None:
+        want = cue.find_clip(self.windows, LENGTH_S)
+        for i in range(len(self.windows)):
+            with self.subTest(inverted=i):
+                windows = list(self.windows)
+                windows[i] = dataclasses.replace(windows[i], samples=-windows[i].samples)
+                clip = cue.find_clip(windows, LENGTH_S)
+                self.assertEqual((clip.source, clip.at, clip.samples.size), (want.source, want.at, want.samples.size))
+                self.assertAlmostEqual(clip.score, want.score)
+
+    def test_an_occurrence_whose_polarity_flips_partway_only_agrees_up_to_there(self) -> None:
+        # Polarity is one per occurrence: letting each frame choose would double
+        # the chances for audio that differs to look alike.
+        k = round((2.0 + 3.0) * RATE)
+        self.windows[0].samples[k:] *= -1
+        clip = cue.find_clip(self.windows, LENGTH_S)
+        self.assertLessEqual(clip.samples.size / RATE, 2.0)
+
     def test_an_occurrence_without_the_cue_is_named(self) -> None:
         rng = np.random.default_rng(8)
         self.windows[1] = cue.Window("wrong", noise(rng, LENGTH_S + 2 * SLOP_S, 1000), 0.0, round(SLOP_S * RATE))
@@ -118,9 +137,14 @@ class FindClipTest(unittest.TestCase):
     def test_lines_up_from_a_source_whose_cue_is_talked_over_where_it_was_said_to_start(self) -> None:
         # w1 was said to start 0.6 s early, and its first 0.5 s is talked over:
         # only a probe from the end of where its cue should be is clean.
-        offsets, worst, _ = cue.align(self.windows, 1, LENGTH_S, RATE)
+        offsets, _, worst, _ = cue.align(self.windows, 1, LENGTH_S, RATE)
         self.assertGreater(worst, 0.99)
         self.assertEqual(offsets, [round(-0.6 * RATE), 0, round(-1.6 * RATE)])
+
+    def test_lining_up_says_which_occurrences_are_inverted(self) -> None:
+        self.windows[2] = dataclasses.replace(self.windows[2], samples=-self.windows[2].samples)
+        _, polarities, _, _ = cue.align(self.windows, 0, LENGTH_S, RATE)
+        self.assertEqual(polarities, [1, 1, -1])
 
     def test_a_cue_longer_than_the_windows_is_noted(self) -> None:
         rng = np.random.default_rng(10)
@@ -216,6 +240,19 @@ class SparseCueTest(unittest.TestCase):
         windows = self.windows([c] * 3, room=0)
         with self.assertRaisesRegex(cue.CueError, "agree"):
             cue.find_clip(windows, 3.0)
+
+
+class BestCorrelationTest(unittest.TestCase):
+    def test_takes_an_inverted_match_only_if_clearly_better(self) -> None:
+        clip = noise(np.random.default_rng(30), 1.0, 1000)
+        half = clip.size // 2
+        for inverted_level, at, sign in ((1.02, 0, 1), (1.5, half, -1)):
+            with self.subTest(inverted_level=inverted_level):
+                hay = np.zeros(clip.size + half)
+                hay[: clip.size] += clip
+                hay[half:] -= inverted_level * clip
+                k, score = cue.best_correlation(hay, clip)
+                self.assertEqual((k, np.sign(score)), (at, sign))
 
 
 class CheckTest(unittest.TestCase):
