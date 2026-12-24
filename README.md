@@ -35,6 +35,8 @@ is unsure, it leaves the audio in.
 
 - `matrilysin cue`: cut a cue clip from a few times you heard the cue, and
   check where else it matches. It can download a sample of a feed to listen to.
+- `matrilysin repeats`: find audio that plays more than once across a show's
+  episodes, and clip each, to pick its ads out of.
 - `matrilysin plot`: one episode's match scores against time, as an
   interactive page, for checking or trimming a clip by eye.
 - `matrilysin trial`: try a show's clips on a sample of episodes, and walk

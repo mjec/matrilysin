@@ -12,6 +12,8 @@ works.
   and what a bad one looks like.
 - [How well cue works](how-well-cue-works.md): what testing on real audio
   found, and how to rerun it.
+- [Finding a show's ads](finding-ads.md): for a show with no cues, with
+  `matrilysin repeats`.
 - [Releasing and deploying](releasing-and-deploying.md): cutting a release,
   installing it on a host, and running fetch.
 
