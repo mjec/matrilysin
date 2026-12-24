@@ -5,6 +5,8 @@ Run from the repository root:
 """
 
 import dataclasses
+import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -75,6 +77,72 @@ class FindBreaksTest(unittest.TestCase):
         found = breaks.find_breaks(hay, self.needles, SHOW, RATE)
         self.assertEqual(found.cuts, [])
         self.assertEqual(set(found.best_miss), {"begin", "end"})
+
+
+class FindAdsTest(unittest.TestCase):
+    def setUp(self) -> None:
+        rng = np.random.default_rng(7)
+        self.ads = {name: 3000 * rng.standard_normal(20 * RATE) for name in ("a.wav", "b.wav")}
+        self.hay = 3000 * rng.standard_normal(200 * RATE)
+        for name, at in (("a.wav", 0), ("a.wav", 150), ("b.wav", 60)):
+            self.hay[at * RATE : (at + 20) * RATE] = self.ads[name]
+
+    def test_each_whole_ad_is_cut_and_noted_by_name(self) -> None:
+        # Even at the file's edge, and with no other cue configured.
+        found = breaks.find_breaks(self.hay, breaks.needles_from({}, self.ads), SHOW, RATE)
+        self.assertEqual(found.cuts, [Cut(0, 20, "ad"), Cut(60, 80, "ad"), Cut(150, 170, "ad")])
+        self.assertEqual([(m.start, m.end) for m in found.matches["ad"]], [(0, 20), (60, 80), (150, 170)])
+        self.assertLess(found.best_miss["ad"], 0.5)
+        self.assertEqual(found.notes, ["ad at 0:00 is a.wav", "ad at 1:00 is b.wav", "ad at 2:30 is a.wav"])
+
+    def test_a_low_thresh_does_not_loosen_ads(self) -> None:
+        rng = np.random.default_rng(8)
+        self.hay[60 * RATE : 80 * RATE] += 3000 * rng.standard_normal(20 * RATE)  # scores about 0.7
+        loose = dataclasses.replace(SHOW, thresh=0.4)
+        found = breaks.find_breaks(self.hay, breaks.needles_from({}, self.ads), loose, RATE)
+        self.assertEqual([c.start for c in found.cuts], [0, 150])
+
+    def test_without_ads_there_is_no_ad_kind(self) -> None:
+        found = breaks.find_breaks(self.hay, breaks.needles_from({"begin": self.ads["b.wav"]}), SHOW, RATE)
+        self.assertEqual(set(found.matches), {"begin"})
+
+
+class LoadNeedlesTest(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = tmp.name
+        self.show = dataclasses.replace(SHOW, ads=self.dir)
+
+    def touch(self, *names: str) -> None:
+        for name in names:
+            with open(os.path.join(self.dir, name), "w"):
+                pass
+
+    def test_every_audio_file_in_the_ads_directory_is_an_ad(self) -> None:
+        self.touch("b.wav", "a.MP3", "notes.txt", ".hidden.wav")
+        os.mkdir(os.path.join(self.dir, "rejected.wav"))
+        with mock.patch.object(breaks, "decode", return_value=np.ones(20 * match.RATE)) as decode:
+            needles = breaks.load_needles(self.show)
+        self.assertEqual(list(needles.ads), ["a.MP3", "b.wav"])
+        self.assertEqual([c.args[0] for c in decode.call_args_list], [os.path.join(self.dir, n) for n in needles.ads])
+
+    def test_an_ads_directory_with_no_clips_is_an_error(self) -> None:
+        # fetch looks at each episode once: it would serve them all uncut.
+        self.touch("notes.txt")
+        with self.assertRaisesRegex(RuntimeError, "no ad clips"):
+            breaks.load_needles(self.show)
+        with self.assertRaisesRegex(RuntimeError, "no ad clips"):
+            breaks.load_needles(dataclasses.replace(SHOW, ads=os.path.join(self.dir, "missing")))
+
+    def test_a_clip_too_short_to_be_an_ad_is_an_error(self) -> None:
+        # A sting saved here by mistake would be cut from the show each time.
+        self.touch("sting.wav")
+        with (
+            mock.patch.object(breaks, "decode", return_value=np.ones(2 * match.RATE)),
+            self.assertRaisesRegex(RuntimeError, r"sting\.wav is 2\.0 s"),
+        ):
+            breaks.load_needles(self.show)
 
 
 class NeedlesFromTest(unittest.TestCase):

@@ -307,6 +307,40 @@ class PlanCutsTest(unittest.TestCase):
         self.assertEqual((cuts, notes), ([], []))
 
 
+class WithAdsTest(unittest.TestCase):
+    def test_an_ad_is_cut_from_its_start_to_its_end(self) -> None:
+        self.assertEqual(plan.with_ads([], [m(100, 120)]), [plan.Cut(100, 120, "ad")])
+
+    def test_ads_apart_from_other_cuts_join_them_in_time_order(self) -> None:
+        cuts = plan.with_ads([plan.Cut(0, 17, "head"), plan.Cut(500, 560, "break")], [m(900, 910), m(100, 120)])
+        self.assertEqual(
+            cuts,
+            [
+                plan.Cut(0, 17, "head"),
+                plan.Cut(100, 120, "ad"),
+                plan.Cut(500, 560, "break"),
+                plan.Cut(900, 910, "ad"),
+            ],
+        )
+
+    def test_an_ad_inside_a_cut_adds_nothing(self) -> None:
+        cuts = [plan.Cut(500, 560, "break")]
+        self.assertEqual(plan.with_ads(cuts, [m(510, 530)]), cuts)
+
+    def test_an_ad_overlapping_or_touching_a_cut_extends_it(self) -> None:
+        cuts = [plan.Cut(500, 560, "break")]
+        self.assertEqual(plan.with_ads(cuts, [m(490, 510), m(560, 580)]), [plan.Cut(490, 580, "break")])
+
+    def test_overlapping_ads_are_one_cut(self) -> None:
+        # Two clips of one ad, trimmed differently.
+        self.assertEqual(plan.with_ads([], [m(100, 120), m(101, 122)]), [plan.Cut(100, 122, "ad")])
+
+    def test_audio_between_ads_stays_in(self) -> None:
+        self.assertEqual(
+            plan.with_ads([], [m(100, 120), m(121, 140)]), [plan.Cut(100, 120, "ad"), plan.Cut(121, 140, "ad")]
+        )
+
+
 class KeepSegmentsTest(unittest.TestCase):
     def test_complement_of_cuts(self) -> None:
         cuts = [plan.Cut(0, 10, "head"), plan.Cut(100, 200, "break"), plan.Cut(250, 300, "tail")]

@@ -53,6 +53,12 @@ class FindCueTest(unittest.TestCase):
                 matches, _ = match.find_cue(hay, self.cue, self.RATE, thresh=0.7)
                 self.assertEqual([x.start for x in matches], [30.0, start])
 
+    def test_finds_a_cue_at_either_end_of_the_file(self) -> None:
+        self.hay[: self.cue.size] = self.cue
+        self.hay[-self.cue.size :] = self.cue
+        matches, _ = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([x.start for x in matches], [0.0, 30.0, 80.0, 118.0])
+
     def test_a_partial_cue_scores_lower_than_a_whole_one(self) -> None:
         self.hay[80 * self.RATE + self.RATE : 80 * self.RATE + self.cue.size] = 0  # second half gone
         matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
@@ -65,6 +71,58 @@ class FindCueTest(unittest.TestCase):
         matches, best_miss = match.find_cue(hay, self.cue, self.RATE, thresh=0.8)
         self.assertEqual([x.start for x in matches], [5.0])
         self.assertFalse(np.isnan(best_miss))
+
+
+class FindWholeTest(unittest.TestCase):
+    """A 20 s clip, all of which must be there: what it matches is cut whole."""
+
+    RATE = 1000
+
+    def setUp(self) -> None:
+        self.rng = np.random.default_rng(40)
+        self.clip = 1000 * self.rng.standard_normal(20 * self.RATE)
+        self.hay = 1000 * self.rng.standard_normal(120 * self.RATE)
+        self.at = 50 * self.RATE
+        self.put(self.clip)
+
+    def put(self, audio: np.ndarray) -> None:
+        self.hay[self.at : self.at + audio.size] = audio
+
+    def starts(self) -> list[float]:
+        return [x.start for x in match.find_whole(self.hay, self.clip, self.RATE, 0.8)[0]]
+
+    def test_finds_a_whole_copy_re_encoded_or_inverted(self) -> None:
+        self.assertEqual(self.starts(), [50.0])
+        self.put(-0.5 * self.clip + 100 * self.rng.standard_normal(self.clip.size))
+        self.assertEqual(self.starts(), [50.0])
+
+    def test_a_shorter_version_followed_by_show_is_not_the_clip(self) -> None:
+        # 17 s of it scores over 0.8 as a whole, and would cut 3 s of show.
+        self.hay[self.at + 17 * self.RATE : self.at + self.clip.size] = 1000 * self.rng.standard_normal(3 * self.RATE)
+        self.assertEqual(len(match.find_cue(self.hay, self.clip, self.RATE, 0.8)[0]), 1)
+        matches, best_miss = match.find_whole(self.hay, self.clip, self.RATE, 0.8)
+        self.assertEqual(matches, [])
+        self.assertGreater(best_miss, 0.8)
+
+    def test_half_a_second_that_differs_anywhere_is_enough_to_refuse_it(self) -> None:
+        for at_s in (0.0, 9.5, 19.5):
+            with self.subTest(at_s=at_s):
+                self.put(self.clip)
+                k = self.at + round(at_s * self.RATE)
+                self.hay[k : k + self.RATE // 2] = 1000 * self.rng.standard_normal(self.RATE // 2)
+                self.assertEqual(self.starts(), [])
+
+    def test_a_pause_need_only_be_quiet_in_both(self) -> None:
+        # Room tone and codec noise differ, and don't correlate.
+        pause = slice(8 * self.RATE, 10 * self.RATE)
+        self.clip[pause] = 5 * self.rng.standard_normal(2 * self.RATE)
+        copy = self.clip.copy()
+        copy[pause] = 5 * self.rng.standard_normal(2 * self.RATE)
+        self.put(copy)
+        self.assertEqual(self.starts(), [50.0])
+        copy[pause] = 1000 * self.rng.standard_normal(2 * self.RATE)  # someone talks there
+        self.put(copy)
+        self.assertEqual(self.starts(), [])
 
 
 class SimilarityTest(unittest.TestCase):

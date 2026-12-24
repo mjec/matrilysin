@@ -36,7 +36,9 @@ uv run matrilysin fetch --workdir ~/shows --out /srv/feeds --base-url https://fe
 1. **Find its cues.** Listen to a few episodes for the sounds that mark the ad
    breaks every time: a head before the show starts, a begin and an end around
    each mid-roll break, maybe a bumper, a tail before the post-roll. Not every
-   show has all of them, and a show with no recurring sound can't be done.
+   show has all of them. A show that repeats the same ads can be given
+   [the ads themselves](config.md#whole-ads) instead. One with neither can't be
+   done.
 2. **Cut a clip for each** with `matrilysin cue`: see
    [Finding a cue for a new show](finding-a-cue.md) and [Reading cue's report](reading-cues-report.md).
 3. **Add the show to the workdir's [`config.toml`](config.md),** with its feed

@@ -108,6 +108,18 @@ class LoadConfigTest(unittest.TestCase):
         ):
             config.load_config(p)
 
+    def test_ads_is_a_directory_and_enough_without_a_cue(self) -> None:
+        d, p = self.write('[shows.ct]\nfeed = "u"\nads = "cues/ct-ads"\n')
+        s = config.load_config(p).shows["ct"]
+        self.assertEqual((s.ads, s.cues), (os.path.join(d, "cues/ct-ads"), {}))
+
+    def test_ads_must_be_a_path(self) -> None:
+        for bad in ("3", '""', '["a.wav"]'):
+            with self.subTest(bad):
+                _, p = self.write(f'[shows.ct]\nfeed = "u"\nads = {bad}\n')
+                with self.assertRaisesRegex(ValueError, "ads"):
+                    config.load_config(p)
+
     def test_at_least_one_cue(self) -> None:
         _, p = self.write('[shows.bb]\nfeed = "f"\n')
         with self.assertRaisesRegex(ValueError, r"\[shows\.bb\].*at least one cue"):

@@ -6,7 +6,7 @@ For each show in config.toml it:
   1. picks a sample of episodes spread over the last year and records the pick,
      so a re-run tests the same episodes;
   2. downloads them (or for a show with a dir, copies them in);
-  3. checks the cue clips exist, and if not, points you at the downloaded
+  3. checks the cue and ad clips exist, and if not, points you at the downloaded
      episodes to clip them from;
   4. finds each cue in each episode, plans the cuts, and writes the cut file and
      each cut-out snippet;
@@ -44,7 +44,7 @@ from typing import Any
 
 from matrilysin import local, plan
 from matrilysin.audio import EPISODE_FORMATS, decode, write_cut, write_snippet
-from matrilysin.breaks import find_breaks, load_needles
+from matrilysin.breaks import ad_files, find_breaks, load_needles
 from matrilysin.config import CONFIG_TOML_EXAMPLE, Show, find_config, load_config, without_excluded
 from matrilysin.feed import Episode, episode_filename, parse_feed
 from matrilysin.net import MAX_EPISODE_BYTES, download, fetch_feed
@@ -159,14 +159,18 @@ def current_result(path: str) -> Result | None:
 def step_cues(workdir: str, show: Show, paths: Paths) -> None:
     while True:
         missing = [p for p in show.cues.values() if not os.path.isfile(p)]
+        if show.ads is not None and not ad_files(show.ads):
+            missing.append(os.path.join(show.ads, "*.wav"))
         if not missing:
             return
-        say(f"  Cue clip(s) missing: {', '.join(os.path.relpath(p, workdir) for p in missing)}")
+        say(f"  Clip(s) missing: {', '.join(os.path.relpath(p, workdir) for p in missing)}")
         say(f"  Episodes to clip from are in {os.path.relpath(paths.episodes, workdir)}/.")
         say("  To make one: open an episode in Audacity, select just the cue (tight; a")
         say("  second or two of the distinctive part is plenty, and nothing that varies,")
         say("  like the host talking over it), then File > Export Audio, WAV, to that path.")
         say("  Export it unaltered: no normalising or fades.")
+        if show.ads is not None:
+            say("  An ad clip is instead one whole ad, start to end: all of it is cut.")
         if ask("  [Enter] when done, [s] to skip this show: ", ("", "s")) == "s":
             raise SkipShow
 
@@ -233,6 +237,7 @@ def step_run(show: Show, paths: Paths, eps: Iterable[Episode], rerun: bool) -> N
             "episode": dataclasses.asdict(e),
             "settings": {
                 "cues": show.cues,
+                "ads": show.ads,
                 "thresh": show.thresh,
                 "rescue_thresh": show.rescue_thresh,
                 "clear_zone": show.clear_zone,
@@ -330,7 +335,7 @@ def step_review(workdir: str, show: Show, paths: Paths, eps: list[Episode]) -> N
             cuts = [Cut(**c) for c in result["cuts"]]
             trash = paths.trash_dir(e)
             say("  Listen to (paths relative to the work directory):")
-            say("    snippets, each should be all ad, cue to cue:")
+            say("    snippets, each should be all ad, cue to cue (or one whole ad):")
             for f in sorted(os.listdir(trash)):
                 say(f"      {rel(os.path.join(trash, f))}")
             say(f"    joins in {rel(paths.cut_file(e))}, each show -> show, no ad tail or clipped words:")

@@ -38,8 +38,9 @@ are shared by the subcommands; the rest are the command and the subcommands.
   audio, to decode, and to stream-copy cuts.
 - `cover.py`: the cover fetch serves for a show: upstream's art or our own, with
   an overlay such as `matrilysin.png` (package data), drawn by ffmpeg.
-- `breaks.py`: one episode's breaks: decode the cue clips once, then match
-  them against an episode's samples and plan its cuts. No files.
+- `breaks.py`: one episode's breaks: decode the cue and ad clips once, then
+  match them against an episode's samples and plan its cuts. No files but the
+  clips.
 - `config.py`: config.toml: the shows under `[shows.NAME]`, the settings they
   share under `[defaults]`, and fetch's limits under `[fetch]`: loading,
   validation and the exclude filter.

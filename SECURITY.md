@@ -11,7 +11,7 @@ Security tab, so it isn't public before there's a fix.
 
 | Input | Trusted? | Who controls it |
 |---|---|---|
-| `config.toml`, cue clips, command-line arguments | yes | the operator |
+| `config.toml`, cue and ad clips, command-line arguments | yes | the operator |
 | the work directory, including `state.json` | yes | fetch, run as the operator's user |
 | feed XML | **no** | the feed's publisher, or anyone who compromises it or its host |
 | enclosure URLs and their redirects | **no** | the same, plus any ad-insertion service in the chain |
