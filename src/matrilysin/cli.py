@@ -7,6 +7,7 @@ Commands:
   trial   try the cuts on a sample of each show's episodes, and review them
   plot    plot cue match scores against time for one episode
   cue     cut a cue clip from a few times the cue is heard
+  repeats find audio that plays more than once, such as ads, and clip it
 
 Run matrilysin COMMAND --help for each command's options.
 """
@@ -14,13 +15,14 @@ Run matrilysin COMMAND --help for each command's options.
 import sys
 from collections.abc import Callable, Sequence
 
-from matrilysin import cue, fetch, plot, trial
+from matrilysin import cue, fetch, plot, repeats, trial
 
 COMMANDS: dict[str, Callable[[Sequence[str]], None]] = {
     "fetch": fetch.main,
     "trial": trial.main,
     "plot": plot.main,
     "cue": cue.main,
+    "repeats": repeats.main,
 }
 
 

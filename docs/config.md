@@ -103,6 +103,8 @@ feed = "https://example.com/show.rss"
 ads = "cues/example-show-ads"
 ```
 
+`matrilysin repeats` finds them: see [Finding a show's ads](finding-ads.md).
+
 Every audio file in it (WAV, FLAC, or what an episode can be) is one ad. Hidden
 files, subdirectories and anything else are ignored. An ad is cut from its start
 to its end wherever it plays, and nothing else is, so it needs no limit.

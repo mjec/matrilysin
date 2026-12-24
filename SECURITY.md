@@ -41,7 +41,7 @@ audio anyone can craft. It always runs from an argument list, never a shell.
 fetch first has ffprobe check a file is audio in an episode format, then reads
 it with `-protocol_whitelist file` and `-format_whitelist` limited to those
 formats (mp3, mov/mp4/m4a, aac, ogg), so a crafted file can't make ffmpeg
-open URLs or other demuxers. `cue` and `trial` (decode, cut and
+open URLs or other demuxers. `cue`, `repeats` and `trial` (decode, cut and
 snippets) use the same whitelist.
 
 **Cover art** (`cover.py`). ffmpeg parses this too, if a show has an overlay.

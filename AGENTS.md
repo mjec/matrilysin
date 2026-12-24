@@ -59,6 +59,9 @@ are shared by the subcommands; the rest are the command and the subcommands.
 - `cue.py`: `matrilysin cue`, cutting a cue clip from rough times it was heard:
   lining the occurrences up, keeping what they share, and checking the clip
   against every episode given or in `--dir`. `--feed` samples a feed into it.
+- `repeats.py`: `matrilysin repeats`, finding what plays more than once across
+  episodes, by fingerprint, and cutting a clip of each for a person to pick the
+  ads from. It never writes to a show's `ads` or its config.
 
 `tests/` has one test file per module: stdlib `unittest` for Python, and
 `node --test` for the JS. `test_plot_js.py` runs the JS tests from unittest,
