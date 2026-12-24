@@ -54,6 +54,18 @@ Fix it by re-checking the times, saying them a little later or giving a
 longer `--length`, and running again. **Uneven counts across episodes are the
 tell**, so check a few episodes with no time given (`--dir`).
 
+## Sounds the same, but doesn't match
+
+An episode can hold a cue that sounds identical and still score near 0, because
+its music runs at a slightly different speed. In one show's 15 s intro it ran
+0.1% slow in one episode, and even 1 s of it scored only about 0.5. But the
+first 2 s, before the music took over, weren't off, and matched at 0.97. So
+**try a shorter `--length`, from a different part of the cue.** A short cue is
+likelier to recur, so check the starred matches.
+
+Inverted polarity, where the waveform is upside down, isn't a problem: it's
+ignored when matching, and when lining occurrences up.
+
 ## A talked-over cue
 
 If the host usually talks over a cue, the clip comes out shorter than you'd

@@ -16,11 +16,12 @@ is unsure, it leaves the audio in.
 1. **Cue clips.** For each show, you cut a short clip of each sound that marks
    its breaks: a head before the show, a begin and an end around each mid-roll,
    a bumper that does both, or a tail before the post-roll.
-2. **Matching.** Each episode is decoded to 8 kHz mono, and every clip is
-   slid along it by normalised cross-correlation. A score of 0.8 or more is a
-   match. A host often talks over a cue's edge, so the quarter of a clip away
-   from the show is matched too, and can complete a break whose other cue is
-   clear.
+2. **Matching.** Each episode is decoded to 8 kHz mono, and every clip is slid
+   along it by normalised cross-correlation. A score of 0.8 or more is a match,
+   even if the episode's waveform is upside down (inverted polarity), which
+   sounds the same. A host often talks over a cue's edge, so the quarter of a
+   clip away from the show is matched too, and can complete a break whose other
+   cue is clear.
 3. **Planning.** Matches become cuts only when they make sense together: a
    begin followed by an end, within a show's maximum break length. Anything
    that doesn't fit is left in and noted. The spec is the docstring of

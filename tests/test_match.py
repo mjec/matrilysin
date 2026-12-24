@@ -30,6 +30,29 @@ class FindCueTest(unittest.TestCase):
             self.assertGreater(x.score, 0.99)
         self.assertLess(best_miss, 0.2)
 
+    def test_finds_a_cue_with_its_polarity_inverted(self) -> None:
+        # Some episodes are mastered upside down, which sounds the same.
+        self.hay[80 * self.RATE : 80 * self.RATE + self.cue.size] *= -1
+        matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([x.start for x in matches], [30.0, 80.0])
+        for x in matches:
+            self.assertGreater(x.score, 0.99)
+        self.assertLess(best_miss, 0.2)
+
+    def test_an_inverted_match_displaces_a_plain_one_only_if_clearly_better(self) -> None:
+        # A tonal cue nearly matches its own inverse half a cycle away, so a near
+        # tie is no evidence of inversion, and must not move a cut's edge.
+        half = self.cue.size // 2
+        for inverted_level, start in ((1.02, 80.0), (1.5, 81.0)):
+            with self.subTest(inverted_level=inverted_level):
+                hay = self.hay.copy()
+                k = 80 * self.RATE
+                hay[k : k + self.cue.size + half] = 0
+                hay[k : k + self.cue.size] += self.cue
+                hay[k + half : k + half + self.cue.size] -= inverted_level * self.cue
+                matches, _ = match.find_cue(hay, self.cue, self.RATE, thresh=0.7)
+                self.assertEqual([x.start for x in matches], [30.0, start])
+
     def test_a_partial_cue_scores_lower_than_a_whole_one(self) -> None:
         self.hay[80 * self.RATE + self.RATE : 80 * self.RATE + self.cue.size] = 0  # second half gone
         matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
@@ -59,6 +82,10 @@ class SimilarityTest(unittest.TestCase):
         self.assertAlmostEqual(score[5 * self.RATE], 1.0, places=6)
         self.assertEqual(int(np.argmax(score)), 5 * self.RATE)
         self.assertLess(np.abs(np.delete(score, 5 * self.RATE)).max(), 0.5)
+
+    def test_inverted_audio_scores_the_same_and_correlation_keeps_the_sign(self) -> None:
+        np.testing.assert_array_equal(match.similarity(-self.hay, self.cue), match.similarity(self.hay, self.cue))
+        self.assertAlmostEqual(match.correlation(-self.hay, self.cue)[5 * self.RATE], -1.0, places=6)
 
     def test_near_silent_windows_score_zero_not_nan(self) -> None:
         hay = np.zeros(10 * self.RATE)

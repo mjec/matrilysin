@@ -13,13 +13,14 @@ HH:MM:SS, give or take --slop seconds. --length is about how long it runs. Give
 two or more, from more than one episode if you can: a clip cut from one episode
 may fit only that episode's mastering.
 
-It lines the occurrences up and keeps the longest stretch where they all agree,
-cut from whichever occurrence agrees best with the rest. Quiet cue between loud
-parts need only agree loosely, but silence never counts, and the stretch starts
-and ends where they agree closely. The edges the host talks over differ between
-occurrences, so they are left out of the clip, and so out of the cut: a cut that
-starts late or ends early leaves a sliver of bumper in, never show. The clip is
-written as 8 kHz mono WAV, the samples the matcher sees.
+It lines the occurrences up, whichever way up each one's waveform is, and keeps
+the longest stretch where they all agree, cut from whichever occurrence agrees
+best with the rest. Quiet cue between loud parts need only agree loosely, but
+silence never counts, and the stretch starts and ends where they agree closely.
+The edges the host talks over differ between occurrences, so they are left out
+of the clip, and so out of the cut: a cut that starts late or ends early leaves
+a sliver of bumper in, never show. The clip is written as 8 kHz mono WAV, the
+samples the matcher sees.
 
 Then it matches the clip against every episode given, and every one in --dir,
 timed or not. It reports its score at each time given, and at each quarter of
@@ -162,13 +163,21 @@ def longest_span(strong: npt.NDArray[np.bool_], weak: npt.NDArray[np.bool_]) -> 
     return best
 
 
-def best_score(hay: Audio, needle: Audio) -> tuple[int, float]:
-    """Where needle scores best in hay, and that score; (0, 0.0) if it can't fit."""
-    score = match.similarity(hay, needle)
+def best_correlation(hay: Audio, needle: Audio) -> tuple[int, float]:
+    """Where needle scores best in hay, in either polarity (an inverted one only
+    if clearly better, as for find_cue), and its correlation there: negative if
+    it is inverted. (0, 0.0) if it can't fit."""
+    score = match.correlation(hay, needle)
     if score.size == 0:
         return 0, 0.0
-    k = int(np.argmax(score))
+    k = int(np.argmax(match.polarity_ranked(score)))
     return k, float(score[k])
+
+
+def best_score(hay: Audio, needle: Audio) -> tuple[int, float]:
+    """Where needle scores best in hay, and that score; (0, 0.0) if it can't fit."""
+    k, score = best_correlation(hay, needle)
+    return k, abs(score)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -180,10 +189,11 @@ class _Try:
     badness: float  # how far it got: the lower the better its problem explains failure
 
 
-def align(windows: Sequence[Window], ref: int, length_s: float, rate: int) -> tuple[list[int], float, int]:
+def align(windows: Sequence[Window], ref: int, length_s: float, rate: int) -> tuple[list[int], list[int], float, int]:
     """Line windows up with windows[ref]: sample j of ref is sample j +
-    offsets[i] of window i. Returns (offsets, the worst window's score, that
-    window).
+    offsets[i] of window i, times polarities[i], which is -1 if window i is
+    inverted against ref and 1 if not. Returns (offsets, polarities, the worst
+    window's score, that window).
 
     A probe half length_s long finds ref's cue in each other window. The host
     may talk over either end of the cue, so there are three: from the start of
@@ -192,19 +202,20 @@ def align(windows: Sequence[Window], ref: int, length_s: float, rate: int) -> tu
     """
     ref_w = windows[ref].samples
     probe_len = min(round(length_s / 2 * rate), ref_w.size)
-    best: tuple[list[int], float, int] = ([0] * len(windows), -1.0, ref)
+    best: tuple[list[int], list[int], float, int] = ([0] * len(windows), [1] * len(windows), -1.0, ref)
     for quarter in (0, 1, 2):
         probe_at = min(max(0, windows[ref].at + round(quarter * length_s / 4 * rate)), ref_w.size - probe_len)
         probe = ref_w[probe_at : probe_at + probe_len]
-        offsets, worst, worst_i = [0] * len(windows), 1.0, ref
+        offsets, polarities, worst, worst_i = [0] * len(windows), [1] * len(windows), 1.0, ref
         for i, w in enumerate(windows):
             if i != ref:
-                k, score = best_score(w.samples, probe)
+                k, score = best_correlation(w.samples, probe)
                 offsets[i] = k - probe_at
-                if score < worst:
-                    worst, worst_i = score, i
-        if worst > best[1]:
-            best = (offsets, worst, worst_i)
+                polarities[i] = -1 if score < 0 else 1
+                if abs(score) < worst:
+                    worst, worst_i = abs(score), i
+        if worst > best[2]:
+            best = (offsets, polarities, worst, worst_i)
     return best
 
 
@@ -212,7 +223,7 @@ def _try_source(  # noqa: PLR0913, PLR0917 -- one step of find_clip, with its ar
     windows: Sequence[Window], ref: int, length_s: float, rate: int, thresh: float, min_length_s: float
 ) -> _Try:
     ref_w = windows[ref].samples
-    offsets, worst_score, worst_i = align(windows, ref, length_s, rate)
+    offsets, polarities, worst_score, worst_i = align(windows, ref, length_s, rate)
     if worst_score < MIN_ALIGN:
         return _Try(
             None,
@@ -227,9 +238,11 @@ def _try_source(  # noqa: PLR0913, PLR0917 -- one step of find_clip, with its ar
     if hi - lo < frame:
         return _Try(None, f"the occurrences overlap {(hi - lo) / rate:.2f} s, less than {FRAME_S} s", 1)
     worst = np.full(hi - lo - frame + 1, np.inf)
-    for i, (w, d) in enumerate(zip(windows, offsets, strict=True)):
+    for i, (w, d, polarity) in enumerate(zip(windows, offsets, polarities, strict=True)):
         if i != ref:
-            worst = np.minimum(worst, ncc_frames(ref_w[lo:hi], w.samples[lo + d : hi + d], frame))
+            # The whole window's polarity, not each frame's own: a frame of audio
+            # that differs would get two chances to look alike.
+            worst = np.minimum(worst, polarity * ncc_frames(ref_w[lo:hi], w.samples[lo + d : hi + d], frame))
     frames = worst[::step]
     first, end = longest_span(frames >= thresh, frames >= min(BRIDGE, thresh))
     # A frame agrees if it holds some cue, however little: a loud cue swamps the

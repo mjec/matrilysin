@@ -42,6 +42,12 @@ length at least the cue's:
 No clip reached past the cue on the edge that places the cut. Where an edge
 moved, it moved inward, leaving bumper in.
 
+Matching either polarity left all but one of the 564 runs finding the same cues;
+that one, with times up to 2 s off, found 9 begins instead of 10. It also found
+two bumpers that had been missed, played upside down before the last ad break
+of two episodes: they count as extras in the sweep, as the hand clip's results
+are from before.
+
 **What goes wrong outside that range:**
 
 - **Early times with a short length** can lock the clip onto a nearby
