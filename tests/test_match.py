@@ -53,6 +53,12 @@ class FindCueTest(unittest.TestCase):
                 matches, _ = match.find_cue(hay, self.cue, self.RATE, thresh=0.7)
                 self.assertEqual([x.start for x in matches], [30.0, start])
 
+    def test_finds_a_cue_at_either_end_of_the_file(self) -> None:
+        self.hay[: self.cue.size] = self.cue
+        self.hay[-self.cue.size :] = self.cue
+        matches, _ = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)
+        self.assertEqual([x.start for x in matches], [0.0, 30.0, 80.0, 118.0])
+
     def test_a_partial_cue_scores_lower_than_a_whole_one(self) -> None:
         self.hay[80 * self.RATE + self.RATE : 80 * self.RATE + self.cue.size] = 0  # second half gone
         matches, best_miss = match.find_cue(self.hay, self.cue, self.RATE, thresh=0.8)

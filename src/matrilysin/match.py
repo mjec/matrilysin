@@ -96,7 +96,10 @@ def find_cue(hay: Audio, needle: Audio, rate: int, thresh: float) -> tuple[list[
     signed = correlation(hay, needle)
     ranks, positions = pool_max(polarity_ranked(signed), POOL_SAMPLES)
     values = np.abs(signed[positions])
-    peaks, _ = signal.find_peaks(ranks, distance=max(1, n // POOL_SAMPLES))
+    # find_peaks never takes an end point, so give both a lower neighbour: a cue
+    # can start with the file, or end with it.
+    padded, _ = signal.find_peaks(np.pad(ranks, 1, constant_values=-1), distance=max(1, n // POOL_SAMPLES))
+    peaks = padded - 1
     matches = [
         Match(positions[k] / rate, (positions[k] + n) / rate, float(values[k])) for k in peaks if values[k] >= thresh
     ]
