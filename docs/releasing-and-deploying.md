@@ -11,9 +11,13 @@ From an up-to-date `main`, with CI green:
 uv version --bump minor          # or patch / major; edits pyproject.toml and uv.lock
 v=$(uv version --short)
 git commit -am "Release $v"
-git tag -a "v$v" -m "v$v"
+git tag -a "v$v" -m "v$v" -m "What changed, for someone upgrading."
 git push origin main "v$v"
 ```
+
+The second `-m` goes at the top of the release's notes. It can be Markdown, but
+not with headings: git drops lines that start with `#` from a tag's message. Leave
+it out if the merged pull requests say enough.
 
 The workflow then:
 
@@ -23,11 +27,16 @@ The workflow then:
 2. checks the tag is `v` + `pyproject.toml`'s version, and stops if not;
 3. builds the wheel and sdist, exports `requirements.txt` from `uv.lock` with
    hashes, and writes `SHA256SUMS`;
-4. publishes a release named after the tag, with those four files and notes
-   generated from the commits since the last tag.
+4. publishes a release named after the tag, with those four files. Its notes
+   are the tag's message, then the pull requests merged since the last release:
+   a commit pushed straight to `main` isn't listed.
 
 If any step fails, nothing is published. Fix it, delete the tag (`git tag -d
 vX.Y.Z` and `git push origin :refs/tags/vX.Y.Z`), and tag again.
+
+A published release's files and tag can't be changed, but its notes can, on its
+page or with `gh release edit vX.Y.Z --notes-file notes.md`, which replaces
+them all.
 
 ## Installing a release on the host
 
